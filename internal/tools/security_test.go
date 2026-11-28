@@ -417,6 +417,71 @@ func TestReadRulesCoverEveryContentTool(t *testing.T) {
 	}
 }
 
+// create_file(overwrite=true) replaces an existing file. That is an edit, so
+// a read_file or edit_file denial must refuse it and leave the bytes in place.
+// A new file, and an overwrite of a path those rules allow, still succeed.
+func TestCreateOverwriteHonorsEditAndReadRules(t *testing.T) {
+	const secret = "int secret_fn(void) { return 4242; }\n"
+	const pem = "-----BEGIN CERT-----\n4242\n-----END CERT-----\n"
+
+	unchanged := func(t *testing.T, root, rel, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s changed:\n%s", rel, got)
+		}
+	}
+
+	t.Run("read deny", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/creds.h": secret, "src/ok.c": "int ok;\n"})
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"read_file(keys/**)"})
+		_, err := call(t, NewSet(e), "create_file", map[string]any{"path": "keys/creds.h", "content": "int secret = 0;\n", "overwrite": true})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("overwrite of a read-denied file: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "keys/creds.h", secret)
+	})
+
+	t.Run("edit deny", func(t *testing.T) {
+		e := repo(t, map[string]string{"certs/server.pem": pem, "src/ok.c": "int ok;\n"})
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"edit_file(**/*.pem)"})
+		_, err := call(t, NewSet(e), "create_file", map[string]any{"path": "certs/server.pem", "content": "replaced\n", "overwrite": true})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("overwrite of an edit-denied file: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "certs/server.pem", pem)
+	})
+
+	t.Run("ask with no approver", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/creds.h": secret})
+		e.Perms, _ = permissions.Parse(nil, []string{"edit_file(keys/**)"}, nil)
+		_, err := call(t, NewSet(e), "create_file", map[string]any{"path": "keys/creds.h", "content": "int secret = 0;\n", "overwrite": true})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("overwrite under an unanswered ask: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "keys/creds.h", secret)
+	})
+
+	t.Run("allowed overwrite and new file", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/creds.h": secret, "src/ok.c": "int ok;\n"})
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"read_file(keys/**)", "edit_file(**/*.pem)"})
+		s := NewSet(e)
+		out, err := call(t, s, "create_file", map[string]any{"path": "src/ok.c", "content": "int ok = 1;\n", "overwrite": true})
+		if err != nil || !strings.Contains(out, "Wrote") {
+			t.Fatalf("overwrite of an allowed file: %v\n%s", err, out)
+		}
+		unchanged(t, e.Jail.Root, "src/ok.c", "int ok = 1;\n")
+		if _, err := call(t, s, "create_file", map[string]any{"path": "src/new.c", "content": "int n;\n"}); err != nil {
+			t.Fatalf("create of a new file: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "src/new.c", "int n;\n")
+		unchanged(t, e.Jail.Root, "keys/creds.h", secret)
+	})
+}
+
 // Commands must not read what read_file may not (GOV-47): read-protected
 // worktree files are masked inside the sandbox, and git is hidden so history
 // cannot reveal them either. Exposed paths stay visible to commands only.

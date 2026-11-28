@@ -184,8 +184,23 @@ func (t *createFile) Run(ctx context.Context, a map[string]any) (string, error) 
 	if t.e.spill("create_file content for "+t.e.Jail.Rel(abs), str(a, "content")) {
 		return "", fmt.Errorf("create refused: content contains a classification marking above this repository's level (%s)", t.e.MaxLevel)
 	}
-	if _, err := os.Stat(abs); err == nil && !boolean(a, "overwrite") {
-		return "", fmt.Errorf("%s already exists; use edit_file, or set overwrite=true", rel)
+	// Overwrite replaces an existing file, so it is an edit. edit_file consults
+	// read_file as well (the diff would reveal the file, and a read denial is
+	// how policy keeps keys and certificates unmodified). Checking only
+	// create_file let overwrite=true truncate keys/creds.h or a *.pem that
+	// those rules deny.
+	if _, err := os.Stat(abs); err == nil {
+		if !boolean(a, "overwrite") {
+			return "", fmt.Errorf("%s already exists; use edit_file, or set overwrite=true", rel)
+		}
+		if err := t.e.authorize("read_file", t.e.Jail.Rel(abs)); err != nil {
+			return "", err
+		}
+		if err := t.e.authorize("edit_file", t.e.Jail.Rel(abs)); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return "", err
