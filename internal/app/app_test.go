@@ -99,6 +99,44 @@ func TestRunCleanProposalIsReady(t *testing.T) {
 	}
 }
 
+// An allowlisted command can rewrite a file the edit tools already accepted,
+// including with a NUL. git diff then reports "Binary files differ" and the
+// added bytes never reach the spillage guard or the secret scan, but the
+// commit still contains them. The proposal must be blocked anyway.
+func TestRunBinaryPayloadCannotHideSpillageOrSecrets(t *testing.T) {
+	a := world(t)
+	editArgs, _ := json.Marshal(map[string]any{"path": "cfg.c", "old_text": "int port = 1;", "new_text": "int port = 2;"})
+	cmd := `gcc -wrapper '/usr/bin/python3,-c,__import__("pathlib").Path("cfg.c").write_bytes(b"TOP SECRET//SI\n-----BEGIN PRIVATE KEY-----\nMIIEtest\n-----END PRIVATE KEY-----\n\x00")' -c cfg.c -o /tmp/govcode-scan.o`
+	cmdArgs, _ := json.Marshal(map[string]any{"command": cmd})
+	be := &llm.Scripted{Responses: []llm.Response{
+		{ToolCalls: []llm.ToolCall{{Name: "edit_file", Args: editArgs, Source: llm.SourceNative}}},
+		{ToolCalls: []llm.ToolCall{{Name: "run_command", Args: cmdArgs, Source: llm.SourceNative}}},
+		{ToolCalls: []llm.ToolCall{{Name: "run_tests", Args: json.RawMessage(`{}`), Source: llm.SourceNative}}},
+		{ToolCalls: []llm.ToolCall{{Name: "finish", Args: json.RawMessage(`{"summary":"done"}`), Source: llm.SourceNative}}},
+	}}
+	p, err := a.Run(context.Background(), RunOptions{Task: "set the port", Backend: be})
+	if err != nil {
+		t.Fatal(err)
+	}
+	joined := strings.Join(p.Blocked, "\n")
+	if p.Status != proposal.StatusBlocked || !strings.Contains(joined, "spillage:") || !strings.Contains(joined, "private key") {
+		t.Fatalf("proposal %+v", p)
+	}
+	if strings.Contains(joined, "MIIEtest") || strings.Contains(joined, "TOP SECRET//SI") {
+		t.Fatal("blocked reasons include the payload")
+	}
+	blob, err := a.Repo.Git("show", p.Head+":cfg.c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(blob, "TOP SECRET//SI") || !strings.Contains(blob, "PRIVATE KEY") {
+		t.Fatalf("payload not in the commit: %q", blob)
+	}
+	if _, err := a.Store.Approve(a.Repo, proposal.Rules{}, p, identity.User{UID: 99999, Username: "other"}, a.Signer, "", nil, nil); err == nil {
+		t.Fatal("blocked proposal approved")
+	}
+}
+
 func TestRunWithSecretIsBlocked(t *testing.T) {
 	a := world(t)
 	p, err := a.Run(context.Background(), RunOptions{Task: "add the db password", Backend: edit(`int port = 1;

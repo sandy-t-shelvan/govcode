@@ -148,6 +148,14 @@ func (r *Repo) Diff(base, head string) (string, error) {
 	return r.Git("diff", "--no-color", "--no-ext-diff", "--binary", base, head)
 }
 
+// DiffText is the text form of the same change. A NUL byte, or a diff
+// attribute that marks the path binary, makes Diff print "Binary files
+// differ" and drop the added bytes. Scans of added lines (spillage,
+// secrets) have to use this form, or those bytes are committed unseen.
+func (r *Repo) DiffText(base, head string) (string, error) {
+	return r.Git("diff", "--no-color", "--text", "--no-ext-diff", base, head)
+}
+
 func (r *Repo) DiffStat(base, head string) (string, error) {
 	return r.Git("diff", "--no-color", "--stat", base, head)
 }
