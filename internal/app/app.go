@@ -581,7 +581,7 @@ func (a *App) Backend() (llm.Backend, error) {
 	}
 	if p.Backend == "ollama" && (a.Policy.Strict() || p.VerifyDigest) {
 		if a.ollamaVerified == "" {
-			return nil, fmt.Errorf("Ollama model digest has not been verified")
+			return nil, fmt.Errorf("model digest has not been verified for Ollama")
 		}
 		return llm.NewDirectOllama(p.Endpoint, a.ollamaVerified, opts)
 	}
