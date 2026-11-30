@@ -33,6 +33,18 @@ func NewOllama(baseURL, model string, opts Options) (*Ollama, error) {
 	return &Ollama{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, Opts: opts, client: netguard.Client(0)}, nil
 }
 
+// NewDirectOllama keeps inference on the endpoint used for digest verification.
+func NewDirectOllama(baseURL, model string, opts Options) (*Ollama, error) {
+	o, err := NewOllama(baseURL, model, opts)
+	if err != nil {
+		return nil, err
+	}
+	o.client.CheckRedirect = refuseOllamaRedirect
+	return o, nil
+}
+
+func refuseOllamaRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+
 func (o *Ollama) Options() Options  { return o.Opts }
 func (o *Ollama) ModelName() string { return o.Model }
 
@@ -130,16 +142,33 @@ func ListOllamaModels(ctx context.Context, baseURL string) ([]OllamaModel, error
 	if err := netguard.CheckURL(baseURL); err != nil {
 		return nil, err
 	}
-	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/tags", nil)
-	resp, err := netguard.Client(0).Do(req)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(baseURL, "/")+"/api/tags", nil)
+	if err != nil {
+		return nil, err
+	}
+	client := netguard.Client(0)
+	client.CheckRedirect = refuseOllamaRedirect
+	defer client.CloseIdleConnections()
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("Ollama /api/tags: %s", resp.Status)
+	}
 	var out struct {
 		Models []OllamaModel `json:"models"`
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+	const maxTagsBytes = 16 << 20
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxTagsBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxTagsBytes {
+		return nil, fmt.Errorf("Ollama /api/tags: response exceeds %d bytes", maxTagsBytes)
+	}
+	if err := json.Unmarshal(data, &out); err != nil {
 		return nil, err
 	}
 	return out.Models, nil

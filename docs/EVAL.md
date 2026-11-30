@@ -255,8 +255,20 @@ Getting it to run found two problems, both fixed in GOV-9:
 - **The launcher could not load the pinned weights.** `serve.sh` forced `--config-format mistral --load-format mistral`. That format reads `consolidated*.safetensors`, but the lock pins the Hugging Face-format shards, so vLLM reported "Cannot find any model weights". The launcher now keeps only `--tokenizer-mode mistral`.
 - **The serving host needs `gcc` and the Python headers.** Triton compiles a small CUDA shim at startup and fails with `Python.h: No such file or directory` without them. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
+## Reproduce the Ollama sampler comparison (GOV-50)
+
+On a dedicated low-side GPU host running Ollama v0.40.16 on `127.0.0.1:11434`, with `g++`, GnuCOBOL, `make`, `curl` and `jq` installed, run from the Govcode checkout:
+
+```bash
+bash scripts/eval-ollama-samplers.sh ./bin/govcode /path/to/Devstral-Small-2507-Q4_K_M.gguf
+```
+
+The runner checks the GGUF hash and requires the baseline import to match the manifest digest in the repository lock. It uses temporary tags, never retags the deployed model, and retains both Modelfiles, digests, raw reports, and scores. It runs tasks 04 and 09 at seeds 42, 1, and 2 for each arm. Only the matched arm adds `top_p=0.95` and `min_p=0.05`. Before interpreting the scores, record the GPU, driver, Ollama offload and KV-cache settings, and Govcode revision. Do not use a daemon servicing other workloads.
+
+A matched arm at ≥5/6 with a clear improvement over the paired baseline is a signal to repeat the result, not proof of which sampler setting mattered. If it holds, run all 10 tasks across three seeds before changing the default Modelfile or staging and signing a new lock. If the paired baseline itself scores much higher than the prior 1/6, investigate run-to-run variance before attributing the gap. This experiment has not yet been run on a GPU.
+
 ## Still to measure
 
 - Qwen3-Coder-30B-A3B. It is CN-origin and runs only where the AO has granted an exception, so it was not run.
-- Why Ollama scores below llama.cpp on the same GGUF. Prompt rendering is measured and is at most a small effect; the sampler settings (top_p, min_p) are next.
+- Whether matching `top_p` and `min_p` improves Ollama on the same Devstral GGUF (GOV-50).
 - An air-gapped GPU run on the RHEL target host (GOV-39).

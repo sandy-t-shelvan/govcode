@@ -15,7 +15,7 @@ govcode began as a fork of [OpenCode](https://github.com/opencode-ai/opencode) (
 | Requirement | State | Evidence |
 |---|---|---|
 | 1. Local model pipeline | Implemented | `internal/llm`, `internal/netguard`, `models/models.lock.json` (real hub revisions and SHA-256s), `deploy/`, `scripts/stage-models.sh` |
-| 1. Tool-call success on 10 real tasks | **Harness ready; target-model numbers not yet measured** | `govcode eval`; scoring is validated: the reference solutions score 10/10 and a do-nothing model 0/10 (`internal/eval`). The 30B model must be run on GPU hardware; see [docs/EVAL.md](docs/EVAL.md) |
+| 1. Tool-call success on 10 legacy-code tasks | **Devstral evaluated on GPU; Qwen3-Coder not evaluated** | Across three seeds: Devstral BF16 on vLLM passed 29/30; Devstral Q4_K_M passed 27/30 on llama.cpp and 22/30 on Ollama. These are prior staging-host results, not a production air-gap test. See [docs/EVAL.md](docs/EVAL.md) for settings and raw reports. |
 | 2. Agent loop on legacy code | Implemented | `internal/agent`, `internal/tools`, tests for the full plan→edit→fail→fix→pass loop |
 | 3. Signed audit log | Implemented | `internal/audit`; tests for modified, deleted and truncated entries, impersonation, and object tampering |
 | 4. SBOM and signed supply chain | Implemented | `scripts/build-release.sh`, `govcode sbom`, `govcode verify`, `internal/supply/nonetwork_test.go` |
@@ -101,6 +101,7 @@ For a classified deployment (strict mode, two-person rule, root-owned policy and
 
 ## Documentation
 
+- [docs/DEMO.md](docs/DEMO.md): rehearse the signed proposal, approval, and audit workflow with synthetic inputs
 - [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): high-side installation for an ISSO or admin
 - [docs/SECURITY.md](docs/SECURITY.md): how each requirement is enforced, the threat model, and known limitations
 - [docs/SUPPLY_CHAIN.md](docs/SUPPLY_CHAIN.md): what the security reviewer checks, model staging, SBOM and AI-BOM, FIPS

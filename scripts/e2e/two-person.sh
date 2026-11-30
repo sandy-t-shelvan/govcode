@@ -11,14 +11,31 @@
 set -uo pipefail
 REL=$(cd "${1:?release dir}" && pwd); RELKEY=${2:?release key}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
-W=$(mktemp -d /tmp/govcode-e2e.XXXXXX); chmod 755 "$W"
+DEMO_DIR=${GOVCODE_E2E_DEMO_DIR:-}
+if [[ -n $DEMO_DIR ]]; then
+  W=$(mktemp -d "$DEMO_DIR/run.XXXXXX") || exit 1
+else
+  W=$(mktemp -d /tmp/govcode-e2e.XXXXXX) || exit 1
+fi
+chmod 755 "$W"
 G=govcode-e2e; PORT=18080
 pass=0; fail=0
 ok()   { echo "  PASS  $*"; pass=$((pass+1)); }
 bad()  { echo "  FAIL  $*"; fail=$((fail+1)); }
 expect_ok()   { local d=$1; shift; if out=$("$@" 2>&1); then ok "$d"; else bad "$d"; echo "$out" | tail -15 | sed 's/^/        /'; fi; }
 expect_fail() { local d=$1 pat=$2; shift 2; if out=$("$@" 2>&1); then bad "$d (unexpectedly succeeded)"; echo "$out" | tail -5 | sed 's/^/        /'; elif grep -q -- "$pat" <<<"$out"; then ok "$d"; else bad "$d (wrong error)"; echo "$out" | tail -5 | sed 's/^/        /'; fi; }
-as() { local u=$1; shift; runuser -u "$u" -- env -i HOME=/home/$u PATH=/usr/local/bin:/usr/bin:/bin GOVCODE_POLICY=$W/etc/policy.json bash -c "cd $W/repo && $*"; }
+as() {
+  local u=$1; shift
+  if [[ -n $DEMO_DIR ]]; then
+    # Non-interactive checks (including deliberate no-tty approval) run
+    # without a controlling terminal. The recording approval below keeps it.
+    setsid -w setpriv --reuid="$u" --regid="$G" --clear-groups -- \
+      env -i HOME="/home/$u" PATH=/usr/local/bin:/usr/bin:/bin GOVCODE_POLICY="$W/etc/policy.json" \
+      bash -c "cd $W/repo && $*"
+  else
+    runuser -u "$u" -- env -i HOME=/home/$u PATH=/usr/local/bin:/usr/bin:/bin GOVCODE_POLICY=$W/etc/policy.json bash -c "cd $W/repo && $*"
+  fi
+}
 approve_tty() { # user id [extra]: drive the typed confirmation through a pty
   printf 'approve\n' | runuser -u "$1" -- env -i HOME=/home/$1 PATH=/usr/bin:/bin GOVCODE_POLICY=$W/etc/policy.json \
     script -qec "cd $W/repo && $GC approve $2 ${3:-}" /dev/null; }
@@ -26,8 +43,13 @@ cleanup() { [ -n "${FAKE:-}" ] && kill "$FAKE" 2>/dev/null; chattr -a "$W/state/
 trap cleanup EXIT
 
 echo "== setup in $W"
-groupadd -f $G
-for u in alice bob carol; do id $u >/dev/null 2>&1 || useradd -m -s /bin/bash $u; usermod -aG $G $u; done
+if [[ -n $DEMO_DIR ]]; then
+  # demo-strict.sh provides the accounts in a private mount namespace.
+  for u in alice bob carol; do id "$u" >/dev/null || exit 1; done
+else
+  groupadd -f $G
+  for u in alice bob carol; do id $u >/dev/null 2>&1 || useradd -m -s /bin/bash $u; usermod -aG $G $u; done
+fi
 mkdir -p $W/opt/bin $W/etc/trust $W/keys $W/state/audit $W/models $W/repo
 cp "$REL/bin/govcode" $W/opt/bin/govcode; chmod 755 $W/opt/bin/govcode
 # The ISSO installs trust material world-readable, as in DEPLOYMENT.md;
@@ -45,7 +67,15 @@ JSON
 $GC sign -key $W/etc/trust/models.key $W/models/models.lock.json >/dev/null
 chmod 644 $W/etc/trust/models.pub $W/models/models.lock.json*
 
-cp -r "$ROOT/eval/tasks/01-c-buffer-overflow/repo/." $W/repo/
+if [[ -n $DEMO_DIR ]]; then
+  cp -- "$DEMO_DIR"/fixture/repo/* "$W/repo/"
+  task='Fix the C invoice total: multiply the unit price by quantity.'
+  session="$DEMO_DIR/fixture/session.json"
+else
+  cp -r "$ROOT/eval/tasks/01-c-buffer-overflow/repo/." "$W/repo/"
+  task='track_init overruns the callsign buffer for long callsigns; truncate and NUL-terminate.'
+  session="$HERE/session.json"
+fi
 git -C $W/repo init -q -b main && git -C $W/repo config core.sharedRepository group
 git -C $W/repo add -A && git -C $W/repo -c user.name=root -c user.email=root@localhost commit -qm baseline
 chgrp -R $G $W/repo && chmod -R g+rwX $W/repo && find $W/repo -type d -exec chmod g+s {} +
@@ -85,14 +115,14 @@ cat > $W/etc/policy.json <<JSON
 JSON
 chmod 644 $W/etc/policy.json
 
-python3 -I "$HERE/fake_model.py" "$HERE/session.json" $PORT & FAKE=$!
+python3 -I "$HERE/fake_model.py" "$session" "$PORT" & FAKE=$!
 sleep 1
 
 echo "== preflight"
 expect_ok "alice: all strict preflight checks pass" as alice "$GC verify"
 
 echo "== propose"
-out=$(as alice "$GC run --non-interactive 'track_init overruns the callsign buffer for long callsigns; truncate and NUL-terminate.'" 2>&1)
+out=$(as alice "$GC run --non-interactive '$task'" 2>&1)
 ID=$(grep -oE 'Proposal p[0-9-]+[0-9a-f]+' <<<"$out" | head -1 | awk '{print $2}')
 if [ -n "$ID" ] && grep -q ": ready" <<<"$out"; then ok "alice: run produced ready proposal $ID"; else bad "no ready proposal"; echo "$out" | tail -20; fi
 grep -q "sandbox=true" <<<"$out" && ok "agent commands ran under bubblewrap" || bad "sandbox not active"
@@ -106,6 +136,24 @@ expect_fail "alice cannot rewrite the append-only audit log" "Operation not perm
 expect_fail "approval without a terminal confirmation is refused" "not confirmed" as bob "$GC approve $ID < /dev/null"
 
 echo "== review and approve"
+if [[ -n $DEMO_DIR ]]; then
+  # Keep the CI assertions above, but show the signed diff and let the person
+  # recording the demo type the confirmation. setpriv keeps the controlling tty.
+  [[ $fail -eq 0 && -n $ID ]] || exit 1
+  as bob "$GC review $ID" || exit 1
+  (
+    cd "$W/repo" || exit 1
+    setpriv --reuid=bob --regid="$G" --clear-groups -- \
+      env -i HOME=/home/bob PATH=/usr/bin:/bin GOVCODE_POLICY="$W/etc/policy.json" \
+      "$GC" approve -m 'Reviewed the signed diff and passing tests.' "$ID"
+  ) || exit 1
+  [ "$(git -C "$W/repo" log -1 --format='%an|%cn' main)" = 'alice|bob' ] || exit 1
+  echo '  PASS  alice authored the change and bob landed it'
+  as bob "$GC audit verify" || exit 1
+  as bob "$GC evidence $ID" > "$W/evidence.out" || exit 1
+  sed -n '1,4p' "$W/evidence.out"
+  exit 0
+fi
 expect_ok "bob: review verifies proposer signature and diff integrity" as bob "$GC review $ID --stat"
 out=$(approve_tty bob "$ID" "-m 'LGTM'" 2>&1)
 grep -q "Landed $ID" <<<"$out" && ok "bob: approved and landed" || { bad "approve failed"; echo "$out" | tail -10; }

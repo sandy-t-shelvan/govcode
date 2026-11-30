@@ -336,6 +336,9 @@ func (p *Policy) validate() ([]string, error) {
 		if len(p.Trust.ModelKeys) == 0 || p.Model.Lock == "" {
 			return nil, fmt.Errorf("strict mode requires trust.model_keys and model.lock")
 		}
+		if p.Model.Backend == "ollama" && !p.Model.VerifyDigest {
+			return nil, fmt.Errorf("strict mode with Ollama requires model.verify_digest")
+		}
 		if !p.Audit.RequireAppendOnly {
 			warn = append(warn, "audit.require_append_only is false; the log is tamper-evident but not tamper-resistant")
 		}

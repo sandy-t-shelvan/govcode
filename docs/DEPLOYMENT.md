@@ -25,7 +25,7 @@ govcode-0.1.0/bin/govcode attest verify -key /media/xfer/release.pub -bundle gov
 govcode-0.1.0/bin/govcode model verify -dir /media/xfer/models -key /media/xfer/models.pub
 ```
 
-The second command checks the lock signature and then re-hashes every weight file, which takes several minutes for 18 GB. Do not load anything into the model server until it prints `all artifacts match the lock`.
+The `model verify` command checks the lock signature and then re-hashes the selected model's weight files, which takes several minutes for 18 GB. It selects the lock's default model unless you pass `--model ID`; run it once for each model you plan to load. Do not load a model until its verification succeeds.
 
 ## 2. Install
 
@@ -37,7 +37,24 @@ Build the RPMs on a RHEL build host of the **same major version** as the target,
 scripts/build-rpm.sh dist/govcode-0.1.0 dist/rpm
 ```
 
-The script does not rebuild govcode. It packages the signed release binary unmodified (no strip, no debuginfo, no build-id), and fails unless the binary inside the RPM has the SHA-256 recorded in the signed manifest. Only the SELinux module is compiled, against the build host's policy. Sign the RPMs with your site's RPM signing key (`rpmsign --addsign`) before transfer, then on the target:
+Start with a verified release bundle and an empty RPM output directory. The script does not rebuild govcode. It packages the release binary unmodified (no strip, no debuginfo, no build-id), and checks the binary inside the RPM against the release manifest before exporting it. Only the SELinux module is compiled, against the build host's policy.
+
+On the build host, sign the RPMs with your site's RPM signing key and regenerate the package-set evidence. RPM-native signing changes the RPM bytes, so the checksums and SBOM from the build step are no longer current after signing:
+
+```bash
+rpmsign --addsign dist/rpm/govcode-*.rpm
+bash scripts/rpm-evidence.sh dist/govcode-0.1.0 dist/rpm /secure/release.key
+```
+
+Transfer the RPMs, `rpm-sbom.cdx.json`, `SHA256SUMS`, and `SHA256SUMS.sig`. Before installation, use a Govcode binary you have already verified separately and RPM’s keyring provisioned with the approved site RPM key:
+
+```bash
+govcode sign verify -key /etc/govcode/trust/release.pub SHA256SUMS
+sha256sum -c SHA256SUMS
+rpmkeys --checksig --verbose ./govcode-*.rpm
+```
+
+Require valid signatures from the approved key, not just successful digest checks. On the target:
 
 ```bash
 dnf install ./govcode-0.1.0-1.el9.x86_64.rpm ./govcode-selinux-0.1.0-1.el9.noarch.rpm
@@ -55,7 +72,7 @@ The RPMs install:
 | `govcode-selinux` | The SELinux policy module |
 | `govcode-vscode` | The offline VSIX, under `/usr/share/govcode/vscode` |
 
-Add proposers and approvers to the `govcode` group, and set `state_dir` to `/var/lib/govcode` and `audit.require_append_only` to `true`. With a release key, `build-rpm.sh` also writes a signed `SHA256SUMS` over the RPMs.
+Add proposers and approvers to the `govcode` group, and set `state_dir` to `/var/lib/govcode` and `audit.require_append_only` to `true`. The external RPM SBOM describes the final package files by filename and SHA-256. It does not replace the SBOM or provenance embedded in the release.
 
 **User namespaces (bubblewrap).** The command sandbox needs unprivileged user namespaces. The RHEL 8 STIG includes a rule that disables them (`user.max_user_namespaces = 0`) unless the system has a documented need. You have two choices:
 
@@ -72,7 +89,9 @@ The SELinux module labels `/etc/govcode` as `govcode_conf_t` (read-only for `use
 
 On a STIG-hardened host set `"host": {"require_fips": true, "require_selinux": true}`. govcode then refuses to start unless kernel FIPS mode is on (`fips-mode-setup --check`), the binary is a FIPS-mode release build, and SELinux is enforcing.
 
-> **Status:** the RPM build, the binary-hash check and the SELinux module compile are tested in CI on Ubuntu. Installing and running on a STIG-hardened RHEL host with FIPS and SELinux enforcing **has not been done yet** (GOV-39). Report AVC denials from `ausearch -m avc -c govcode`.
+> **Status:** Ubuntu CI can test packaging and compilation of the policy module, but cannot validate RHEL runtime behavior. Installing and running on a STIG-hardened RHEL host with FIPS and SELinux enforcing **has not been done yet** (GOV-39).
+
+For GOV-39 acceptance, use a disposable RHEL VM with the target STIG baseline applied. Record the RHEL and package versions, the STIG profile and scan result, `fips-mode-setup --check`, and `getenforce`. After verifying and installing the RPMs, record `rpm -V`, confirm the audit log is append-only (`lsattr`), run `govcode verify` as a non-root proposer under the strict site test policy, and run `scripts/e2e/two-person.sh` in the same disposable VM. The acceptance script creates OS users; do not run it on a shared or production host. Record any AVC denials (`ausearch -m avc -c govcode`) and approved STIG exceptions rather than disabling SELinux or the sandbox to make the test pass.
 
 ### Any Linux: tarball
 
@@ -112,11 +131,13 @@ cd /opt/govcode/models && sudo -u ollama ollama create govcode-devstral:24b-q4km
 curl -s http://127.0.0.1:11434/api/tags
 ```
 
-The digest that Ollama reports must equal `serve.ollama_manifest_digest` in the lock. The staging host recorded that digest by importing the same GGUF with the same Modelfile and the same Ollama version. If the digests differ, the Modelfile or the Ollama version differs from staging; fix that rather than editing the lock. govcode checks the digest on every start when `verify_digest` is true.
+The service starts a loopback-only Ollama daemon. Before using that daemon, Govcode verifies the lock signature against `trust.model_keys`, then checks that the digest Ollama reports for the signed `serve.ollama_name` matches `serve.ollama_manifest_digest`. Strict Ollama policies require `model.verify_digest: true`. Omit `model.served_name` or set it to the exact signed name. If the lock or its signature is invalid, or the endpoint does not report the pinned digest for the signed model name, Govcode preflight stops. This checks what the local daemon reports at startup; it does not attest the daemon or prevent a tag from being changed after preflight. Restrict write access to the Ollama model store and do not re-import or retag models while Govcode is running. For a mismatch, check the staged weights, Modelfile, and Ollama version rather than editing the signed lock.
 
 `num_ctx` is set in three places, and all three must agree: the Modelfile (`PARAMETER num_ctx 32768`), the lock (`serve.num_ctx`), and the policy (`model.num_ctx`). govcode also sends `num_ctx` on every request through Ollama's native `/api/chat` endpoint (the `/v1` OpenAI shim ignores it), and refuses to start if the policy and the lock disagree.
 
-For vLLM or llama.cpp instead, use `deploy/vllm/serve.sh` or `deploy/llamacpp/serve.sh`. Both verify the weights first and bind to 127.0.0.1. Set `model.backend` to `openai` and `model.endpoint` to `http://127.0.0.1:8000/v1` (vLLM) or `http://127.0.0.1:8080/v1` (llama.cpp).
+For vLLM or llama.cpp, use `deploy/vllm/serve.sh` or `deploy/llamacpp/serve.sh`. Both require a valid lock signature and verify the files before starting the server on `127.0.0.1`. They use `/etc/govcode/trust/models.pub` by default; set `GOVCODE_MODEL_KEY` only for a separately provisioned, administrator-controlled public key outside the staged directory. Confirm its fingerprint out of band. Keep installed model files read-only to the server and untrusted users after verification. Set `model.backend` to `openai`, disable the Ollama-only `model.verify_digest`, and set `model.endpoint` to `http://127.0.0.1:8000/v1` (vLLM) or `http://127.0.0.1:8080/v1` (llama.cpp).
+
+The launchers accept only hardware-tuning options after the model ID: `--tensor-parallel-size N` and `--gpu-memory-utilization FRACTION` for vLLM; `--gpu-layers N` (`-ngl`) and `--threads N` (`-t`) for llama.cpp. Model paths, templates, context length, and network binding cannot be overridden through trailing arguments.
 
 - **vLLM** serves the first-party safetensors, not the GGUF. Stage with `GOVCODE_STAGE_UPSTREAM=1` so they land in `weights/<model-id>/`. `govcode model verify` then checks every file there against the lock and refuses any file the lock does not list, because vLLM loads weight files from that directory by pattern. `deploy/vllm/serve.sh` runs it with `-upstream`, so a staging without those files fails instead of passing. The serving host also needs a C compiler and the Python headers (`gcc` and `python3-devel` on RHEL). Triton compiles a small CUDA driver shim at startup and fails with `Python.h: No such file or directory` without them.
 - **llama.cpp** uses the chat template pinned in the lock (`serve.llamacpp_chat_template`) instead of the one embedded in the GGUF. Devstral-Small-2507's first-party GGUF embeds a template with no tool support, so the model never calls a tool. `serve.sh` also sets `-np 1`, so the single session gets the whole `num_ctx`.

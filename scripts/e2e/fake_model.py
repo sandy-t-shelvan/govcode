@@ -37,4 +37,7 @@ class H(BaseHTTPRequestHandler):
                     "usage": {"prompt_tokens": sum(len(m.get("content") or "") for m in req["messages"]) // 3,
                               "completion_tokens": 20}})
 
-HTTPServer(("127.0.0.1", port), H).serve_forever()
+with HTTPServer(("127.0.0.1", port), H) as server:
+    if port == 0:
+        print(server.server_port, flush=True)
+    server.serve_forever()

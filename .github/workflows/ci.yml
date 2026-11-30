@@ -55,7 +55,7 @@ jobs:
       - uses: actions/setup-go@v5
         with: { go-version: "${{ env.GO_VERSION }}", cache: false }
       - name: legacy toolchains for the eval tasks, and bubblewrap
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq gnat gnucobol bubblewrap softhsm2 opensc
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq gnat gnucobol bubblewrap softhsm2 opensc jq
       - name: allow unprivileged user namespaces (bubblewrap)
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: tests with race detector and coverage floor
@@ -63,6 +63,10 @@ jobs:
         # failures, so the sandbox security tests can never pass by skipping.
         env: { GOPROXY: "off", GOFLAGS: "-mod=readonly", GOVCODE_REQUIRE_BWRAP: "1" }
         run: scripts/ci/coverage.sh "$COVERAGE_FLOOR"
+      - name: signed model launcher preflight
+        run: |
+          go build -o "$RUNNER_TEMP/govcode" ./cmd/govcode
+          bash scripts/e2e/model-launch.sh "$RUNNER_TEMP/govcode"
 
   fuzz:
     runs-on: ubuntu-24.04
@@ -135,11 +139,23 @@ jobs:
         # Creates alice/bob/carol on the disposable runner and drives the signed
         # release through propose, review, approve, audit and tamper checks.
         run: sudo bash scripts/e2e/two-person.sh dist/govcode-ci "$RUNNER_TEMP/ci-release.key"
-      - name: RHEL RPM packaging (packaged binary must equal the signed one)
+      - name: RHEL RPM packaging and package-set SBOM
         run: |
-          sudo apt-get install -y -qq rpm cpio selinux-policy-dev
-          # Ubuntu has no RPM database for BuildRequires; the spec is built for real on a RHEL host.
-          RPMBUILD_FLAGS=--nodeps scripts/build-rpm.sh dist/govcode-ci dist/rpm
+          sudo apt-get install -y -qq rpm cpio selinux-policy-dev jq
+          # Ubuntu has no RPM database for BuildRequires; verify the RPM payloads here, not RHEL runtime compatibility.
+          RPMBUILD_FLAGS=--nodeps scripts/build-rpm.sh dist/govcode-ci dist/rpm "$RUNNER_TEMP/ci-release.key"
+          (
+            cd dist/rpm
+            ../govcode-ci/bin/govcode sign verify -key "$RUNNER_TEMP/ci-release.pub" SHA256SUMS
+            if ../govcode-ci/bin/govcode sign verify -key "$RUNNER_TEMP/other.pub" SHA256SUMS; then exit 1; fi
+            sha256sum -c SHA256SUMS
+            for rpm in govcode-*.rpm; do
+              sum=$(sha256sum < "$rpm")
+              jq -e --arg name "$rpm" --arg sum "${sum%% *}" \
+                'any(.components[]; .type == "file" and .name == $name and any(.hashes[]; .alg == "SHA-256" and .content == $sum))' \
+                rpm-sbom.cdx.json >/dev/null
+            done
+          )
           rpm -qlp dist/rpm/govcode-ci-1.x86_64.rpm | grep -qx /usr/bin/govcode
           rpm -qlp dist/rpm/govcode-selinux-ci-1.noarch.rpm | grep -qx /usr/share/selinux/packages/govcode.pp
           rpm -qlp dist/rpm/govcode-vscode-ci-1.noarch.rpm | grep -qx /usr/share/govcode/vscode/govcode-ci.vsix

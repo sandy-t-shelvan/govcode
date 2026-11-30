@@ -1,0 +1,84 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"path/filepath"
+	"strings"
+
+	"github.com/sandy-t-shelvan/govcode/internal/modelpin"
+)
+
+// writeModelLaunch receives the selected model only after signature and file checks.
+func writeModelLaunch(w io.Writer, dir string, m *modelpin.Model, upstream bool) error {
+	if m.Serve.NumCtx <= 0 {
+		return fmt.Errorf("model %s has no valid launch context length", m.ID)
+	}
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return err
+	}
+	launch := struct {
+		NumCtx       int    `json:"num_ctx"`
+		ModelPath    string `json:"model_path"`
+		ToolParser   string `json:"tool_parser,omitempty"`
+		ChatTemplate string `json:"chat_template,omitempty"`
+	}{NumCtx: m.Serve.NumCtx}
+	if upstream {
+		hasWeights := false
+		for _, f := range m.Upstream.Files {
+			if filepath.Ext(f.Path) == ".safetensors" {
+				hasWeights = true
+				break
+			}
+		}
+		if !hasWeights || m.Serve.VLLMToolParser == "" {
+			return fmt.Errorf("model %s requires pinned upstream safetensors and a vLLM tool parser", m.ID)
+		}
+		launch.ModelPath = filepath.Join(dir, "weights", m.ID)
+		launch.ToolParser = m.Serve.VLLMToolParser
+	} else {
+		if len(m.Artifact.Files) == 0 || !strings.EqualFold(filepath.Ext(m.Artifact.Files[0].Path), ".gguf") {
+			return fmt.Errorf("model %s has no pinned GGUF as its first artifact", m.ID)
+		}
+		launch.ModelPath = filepath.Join(dir, "weights", m.Artifact.Files[0].Path)
+		if tmpl := m.Serve.LlamaCppChatTemplate; tmpl != nil {
+			launch.ChatTemplate = filepath.Join(dir, "weights", tmpl.Path)
+		}
+	}
+	return json.NewEncoder(w).Encode(launch)
+}
+
+// Resolve once and use the checked paths for verification and launch. In
+// particular, don't reopen the original key alias after checking its target.
+func modelLaunchPaths(dir string, keys []string) (string, []string, error) {
+	bundle, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	bundle, err = filepath.Abs(bundle)
+	if err != nil {
+		return "", nil, err
+	}
+	trustedPaths := make([]string, 0, len(keys))
+	for _, key := range keys {
+		resolved, err := filepath.EvalSymlinks(key)
+		if err != nil {
+			return "", nil, fmt.Errorf("trusted model key: %w", err)
+		}
+		resolved, err = filepath.Abs(resolved)
+		if err != nil {
+			return "", nil, err
+		}
+		rel, err := filepath.Rel(bundle, resolved)
+		if err != nil {
+			return "", nil, err
+		}
+		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "", nil, fmt.Errorf("trusted model key must be outside the staged directory: %s", key)
+		}
+		trustedPaths = append(trustedPaths, resolved)
+	}
+	return bundle, trustedPaths, nil
+}
