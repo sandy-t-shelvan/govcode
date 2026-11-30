@@ -25,7 +25,7 @@ govcode-0.1.0/bin/govcode attest verify -key /media/xfer/release.pub -bundle gov
 govcode-0.1.0/bin/govcode model verify -dir /media/xfer/models -key /media/xfer/models.pub
 ```
 
-The second command checks the lock signature and then re-hashes every weight file, which takes several minutes for 18 GB. Do not load anything into the model server until it prints `all artifacts match the lock`.
+The `model verify` command checks the lock signature and then re-hashes the selected model's weight files, which takes several minutes for 18 GB. It selects the lock's default model unless you pass `--model ID`; run it once for each model you plan to load. Do not load a model until its verification succeeds.
 
 ## 2. Install
 
@@ -112,11 +112,13 @@ cd /opt/govcode/models && sudo -u ollama ollama create govcode-devstral:24b-q4km
 curl -s http://127.0.0.1:11434/api/tags
 ```
 
-The digest that Ollama reports must equal `serve.ollama_manifest_digest` in the lock. The staging host recorded that digest by importing the same GGUF with the same Modelfile and the same Ollama version. If the digests differ, the Modelfile or the Ollama version differs from staging; fix that rather than editing the lock. govcode checks the digest on every start when `verify_digest` is true.
+The service starts a loopback-only Ollama daemon. Before using that daemon, Govcode verifies the lock signature against `trust.model_keys`, then checks that the digest Ollama reports for the signed `serve.ollama_name` matches `serve.ollama_manifest_digest`. Strict Ollama policies require `model.verify_digest: true`. Omit `model.served_name` or set it to the exact signed name. If the lock or its signature is invalid, or the endpoint does not report the pinned digest for the signed model name, Govcode preflight stops. This checks what the local daemon reports at startup; it does not attest the daemon or prevent a tag from being changed after preflight. Restrict write access to the Ollama model store and do not re-import or retag models while Govcode is running. For a mismatch, check the staged weights, Modelfile, and Ollama version rather than editing the signed lock.
 
 `num_ctx` is set in three places, and all three must agree: the Modelfile (`PARAMETER num_ctx 32768`), the lock (`serve.num_ctx`), and the policy (`model.num_ctx`). govcode also sends `num_ctx` on every request through Ollama's native `/api/chat` endpoint (the `/v1` OpenAI shim ignores it), and refuses to start if the policy and the lock disagree.
 
-For vLLM or llama.cpp instead, use `deploy/vllm/serve.sh` or `deploy/llamacpp/serve.sh`. Both verify the weights first and bind to 127.0.0.1. Set `model.backend` to `openai` and `model.endpoint` to `http://127.0.0.1:8000/v1` (vLLM) or `http://127.0.0.1:8080/v1` (llama.cpp).
+For vLLM or llama.cpp, use `deploy/vllm/serve.sh` or `deploy/llamacpp/serve.sh`. Both require a valid lock signature and verify the files before starting the server on `127.0.0.1`. They use `/etc/govcode/trust/models.pub` by default; set `GOVCODE_MODEL_KEY` only for a separately provisioned, administrator-controlled public key outside the staged directory. Confirm its fingerprint out of band. Keep installed model files read-only to the server and untrusted users after verification. Set `model.backend` to `openai`, disable the Ollama-only `model.verify_digest`, and set `model.endpoint` to `http://127.0.0.1:8000/v1` (vLLM) or `http://127.0.0.1:8080/v1` (llama.cpp).
+
+The launchers accept only hardware-tuning options after the model ID: `--tensor-parallel-size N` and `--gpu-memory-utilization FRACTION` for vLLM; `--gpu-layers N` (`-ngl`) and `--threads N` (`-t`) for llama.cpp. Model paths, templates, context length, and network binding cannot be overridden through trailing arguments.
 
 - **vLLM** serves the first-party safetensors, not the GGUF. Stage with `GOVCODE_STAGE_UPSTREAM=1` so they land in `weights/<model-id>/`. `govcode model verify` then checks every file there against the lock and refuses any file the lock does not list, because vLLM loads weight files from that directory by pattern. `deploy/vllm/serve.sh` runs it with `-upstream`, so a staging without those files fails instead of passing. The serving host also needs a C compiler and the Python headers (`gcc` and `python3-devel` on RHEL). Triton compiles a small CUDA driver shim at startup and fails with `Python.h: No such file or directory` without them.
 - **llama.cpp** uses the chat template pinned in the lock (`serve.llamacpp_chat_template`) instead of the one embedded in the GGUF. Devstral-Small-2507's first-party GGUF embeds a template with no tool support, so the model never calls a tool. `serve.sh` also sets `-np 1`, so the single session gets the whole `num_ctx`.

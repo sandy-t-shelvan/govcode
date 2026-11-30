@@ -256,14 +256,23 @@ func CheckOllama(ctx context.Context, baseURL string, m *Model) error {
 	if want == "" || want == Unfilled {
 		return fmt.Errorf("lock has no ollama_manifest_digest for %s (not staged)", m.ID)
 	}
+	if _, err := hex.DecodeString(want); len(want) != 2*sha256.Size || err != nil {
+		return fmt.Errorf("lock has an invalid ollama_manifest_digest for %s", m.ID)
+	}
+	if m.Serve.OllamaName == "" {
+		return fmt.Errorf("lock has no ollama_name for %s", m.ID)
+	}
 	models, err := llm.ListOllamaModels(ctx, baseURL)
 	if err != nil {
 		return fmt.Errorf("cannot query ollama at %s: %w", baseURL, err)
 	}
+	name := m.Serve.OllamaName
+	base := name[strings.LastIndexByte(name, '/')+1:]
+	defaultTag := !strings.Contains(base, ":")
 	for _, om := range models {
-		if om.Name == m.Serve.OllamaName || om.Name == m.Serve.OllamaName+":latest" {
+		if om.Name == name || (defaultTag && om.Name == name+":latest") {
 			got := strings.TrimPrefix(om.Digest, "sha256:")
-			if got != want {
+			if !strings.EqualFold(got, want) {
 				return fmt.Errorf("ollama model %s digest %s does not match pinned %s", om.Name, got, want)
 			}
 			return nil

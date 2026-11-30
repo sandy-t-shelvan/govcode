@@ -164,7 +164,7 @@ for id in "${IDS[@]}"; do
   mf=$ROOT/deploy/ollama/Modelfile.$id
   name=$(jq -r .serve.ollama_name <<<"$m")
   ( cd "$OUT/weights" && sed "s#^FROM .*#FROM ./$gguf#" "$mf" > "Modelfile.$id" && ollama create "$name" -f "Modelfile.$id" )
-  cp "$OUT/weights/Modelfile.$id" "$OUT/"
+  sed 's#^FROM \./#FROM ./weights/#' "$OUT/weights/Modelfile.$id" > "$OUT/Modelfile.$id"
   digest=$(curl -fsS http://127.0.0.1:11434/api/tags | jq -r --arg n "$name" '.models[]|select(.name==$n or .name==($n+":latest"))|.digest')
   [ -n "$digest" ] || { echo "could not read ollama digest for $name" >&2; exit 1; }
   setlock "(.models[]|select(.id==\"$id\")|.serve.ollama_manifest_digest) = \"$digest\""
@@ -180,4 +180,7 @@ govcode sign --key "$KEY" "$LOCK" "$OUT/aibom.cdx.json"
 # Every staged file (GGUF, chat template, upstream files for vLLM), so the
 # transfer itself can be checked before anything is loaded.
 ( cd "$OUT" && find weights -type f -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS && govcode sign --key "$KEY" SHA256SUMS )
-echo "Staged to $OUT. Transfer the whole directory; verify on the high side with: govcode model verify --dir $OUT"
+echo "Staged to $OUT. Transfer the whole directory and verify it on the high side with the trusted public key."
+for id in "${IDS[@]}"; do
+  printf 'Example: govcode model verify --dir %q -key /etc/govcode/trust/models.pub --model %q\n' "$OUT" "$id"
+done
