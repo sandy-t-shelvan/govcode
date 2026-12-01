@@ -51,6 +51,15 @@ type App struct {
 	Out             io.Writer
 	Warnings        []string
 	siemExp         *siem.Exporter
+	ollamaRequired  bool
+	ollamaVerified  *verifiedOllama
+}
+
+// verifiedOllama retains the endpoint and signed model name as a pair. Inference
+// must not rebuild either from mutable policy or lock data after preflight.
+type verifiedOllama struct {
+	endpoint string
+	name     string
 }
 
 // KeyPath is the invoking user's private signing key.
@@ -206,6 +215,7 @@ func Open(policyPath string, out io.Writer, needSigner bool) (*App, []Check, err
 	}
 
 	// Supply chain: model lock
+	var lockVerified bool
 	if p.Model.Lock != "" {
 		var l *modelpin.Lock
 		if len(p.Trust.ModelKeys) > 0 {
@@ -216,6 +226,7 @@ func Open(policyPath string, out io.Writer, needSigner bool) (*App, []Check, err
 				add("model lock signature", "FAIL", err.Error())
 			} else {
 				l = lk
+				lockVerified = true
 				add("model lock signature", "PASS", "signed by "+kid)
 			}
 		} else if lk, err := modelpin.Load(p.Model.Lock); err == nil {
@@ -258,11 +269,24 @@ func Open(policyPath string, out io.Writer, needSigner bool) (*App, []Check, err
 	} else {
 		add("model lock", "SKIP", "no model.lock configured (development)")
 	}
-	if p.Model.VerifyDigest && p.Model.Backend == "ollama" && a.Model != nil {
-		if err := modelpin.CheckOllama(context.Background(), p.Model.Endpoint, a.Model); err != nil {
-			add("served model digest", "FAIL", err.Error())
-		} else {
-			add("served model digest", "PASS", a.Model.Serve.OllamaName+" "+a.Model.Serve.OllamaDigest)
+	a.ollamaRequired = p.Model.Backend == "ollama" && (p.Strict() || p.Model.VerifyDigest)
+	if p.Model.VerifyDigest && p.Model.Backend == "ollama" {
+		switch {
+		case !lockVerified || a.Model == nil:
+			add("served model digest", "FAIL", "Ollama digest verification requires a signed model lock, a trusted key and a selected model")
+		case p.Model.ServedName != "" && p.Model.ServedName != a.Model.Serve.OllamaName:
+			add("served model digest", "FAIL", "model.served_name must match the signed Ollama model name")
+		default:
+			target := verifiedOllama{endpoint: p.Model.Endpoint, name: a.Model.Serve.OllamaName}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			err := modelpin.CheckOllama(ctx, target.endpoint, a.Model)
+			cancel()
+			if err != nil {
+				add("served model digest", "FAIL", err.Error())
+			} else {
+				a.ollamaVerified = &target
+				add("served model digest", "PASS", target.name+" "+a.Model.Serve.OllamaDigest)
+			}
 		}
 	}
 
@@ -564,6 +588,12 @@ func (a *App) Backend() (llm.Backend, error) {
 	opts := llm.Options{NumCtx: p.NumCtx, MaxTokens: p.MaxTokens, Temperature: p.Temperature, Seed: 42}
 	if a.Model != nil {
 		opts.ToolPrompt = a.Model.Serve.ToolPrompt
+	}
+	if target := a.ollamaVerified; target != nil {
+		return llm.NewDirectOllama(target.endpoint, target.name, opts)
+	}
+	if a.ollamaRequired || (p.Backend == "ollama" && (a.Policy.Strict() || p.VerifyDigest)) {
+		return nil, fmt.Errorf("model digest has not been verified for Ollama")
 	}
 	name := p.ServedName
 	if name == "" && a.Model != nil {

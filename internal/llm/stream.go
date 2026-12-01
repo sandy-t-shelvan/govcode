@@ -51,7 +51,7 @@ func scanner(r io.Reader) *bufio.Scanner {
 func (o *Ollama) ChatStream(ctx context.Context, msgs []Message, tools []ToolSpec, onDelta func(string)) (*Response, error) {
 	body := o.body(msgs, tools)
 	body["stream"] = true
-	rc, err := openStream(ctx, o.client, o.BaseURL+"/api/chat", body)
+	rc, err := openStream(ctx, o.client, o.baseURL+"/api/chat", body)
 	if err != nil {
 		return nil, err
 	}
