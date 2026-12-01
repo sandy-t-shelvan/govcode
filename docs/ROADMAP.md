@@ -7,7 +7,7 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | GOV-1 Local model pipeline | GOV-6 network guard, GOV-7 backends + num_ctx, GOV-8 tool-call recovery | Done |
 | | GOV-9 model staging | Code done; **staging run pending** (low-side host, about 80 GB) |
 | | GOV-10 10-task eval | Harness done, scoring validated; **target-model run pending on GPU** |
-| | GOV-50 Devstral Ollama sampler gap | In Progress |
+| | GOV-50 Devstral Ollama sampler gap | Closed: samplers ruled out (llama.cpp `top_p`/`min_p` on Ollama scored 0/6, same as control; [EVAL.md](EVAL.md#ollama-sampler-follow-up-gov-50)). Deploy Devstral on llama.cpp or vLLM, not Ollama |
 | | GOV-40 real local model, air-gapped (CPU) | Done: Granite-3.3-8B on CPU in a loopback-only namespace scored 3/10 tasks with 97% valid tool calls; 5 real-model bugs fixed (see EVAL.md). Not a Devstral result |
 | GOV-2 Agent loop on legacy code | (phase 1–5 PR) | Done |
 | | GOV-42 large-repository scale test | Done: on Linux 6.6.60 (81,798 files) every tool answers in under 1.6 s and a full run takes about 20 s. A broad search was 5× slower than git grep; it now streams (DEPLOYMENT.md, "Large repositories") |
