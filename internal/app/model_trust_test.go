@@ -117,6 +117,22 @@ func TestOllamaUsesVerifiedModelLock(t *testing.T) {
 			if _, err := b.Chat(context.Background(), []llm.Message{{Role: "user", Content: "ping"}}, nil); err != nil {
 				t.Fatal(err)
 			}
+
+			// Construct another client without sending a request. Its destination
+			// and name must come from the successful preflight, not current policy.
+			a.Policy.Model.Endpoint = ""
+			a.Policy.Model.ServedName = "changed:model"
+			a.Model.Serve.OllamaName = "changed:model"
+			for _, backend := range []string{"ollama", "openai"} {
+				a.Policy.Model.Backend = backend
+				b, err := a.Backend()
+				if err != nil {
+					t.Fatalf("construct backend from preflight: %v", err)
+				}
+				if _, ok := b.(*llm.Ollama); !ok || b.ModelName() != tag {
+					t.Fatalf("backend = %T with model %q, want verified Ollama model %q", b, b.ModelName(), tag)
+				}
+			}
 		})
 	}
 }

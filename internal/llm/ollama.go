@@ -17,8 +17,8 @@ import (
 // falls back to the server default, typically 2048-4096 tokens, which
 // truncates the system prompt and tool schemas).
 type Ollama struct {
-	BaseURL string
-	Model   string
+	baseURL string
+	model   string
 	Opts    Options
 	client  *http.Client
 }
@@ -30,7 +30,7 @@ func NewOllama(baseURL, model string, opts Options) (*Ollama, error) {
 	if opts.NumCtx <= 0 {
 		return nil, fmt.Errorf("ollama: num_ctx must be set explicitly")
 	}
-	return &Ollama{BaseURL: strings.TrimRight(baseURL, "/"), Model: model, Opts: opts, client: netguard.Client(0)}, nil
+	return &Ollama{baseURL: strings.TrimRight(baseURL, "/"), model: model, Opts: opts, client: netguard.Client(0)}, nil
 }
 
 // NewDirectOllama keeps inference on the endpoint used for digest verification.
@@ -46,7 +46,7 @@ func NewDirectOllama(baseURL, model string, opts Options) (*Ollama, error) {
 func refuseOllamaRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
 func (o *Ollama) Options() Options  { return o.Opts }
-func (o *Ollama) ModelName() string { return o.Model }
+func (o *Ollama) ModelName() string { return o.model }
 
 type ollamaToolCall struct {
 	Function struct {
@@ -87,7 +87,7 @@ func (o *Ollama) body(msgs []Message, tools []ToolSpec) map[string]any {
 			"name": t.Name, "description": t.Description, "parameters": t.schema()}})
 	}
 	body := map[string]any{
-		"model":    o.Model,
+		"model":    o.model,
 		"messages": om,
 		"stream":   false,
 		"options": map[string]any{
@@ -111,7 +111,7 @@ func (o *Ollama) chat(ctx context.Context, body map[string]any) (*Response, erro
 		DoneReason      string    `json:"done_reason"`
 		Error           string    `json:"error"`
 	}
-	if err := postJSON(ctx, o.client, o.BaseURL+"/api/chat", body, &out); err != nil {
+	if err := postJSON(ctx, o.client, o.baseURL+"/api/chat", body, &out); err != nil {
 		return nil, err
 	}
 	if out.Error != "" {

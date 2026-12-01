@@ -20,7 +20,8 @@ chmod +x "$TMP/bin/runtime"
 ln -s runtime "$TMP/bin/vllm"
 ln -s runtime "$TMP/bin/llama-server"
 
-printf 'GGUFfixture' > "$DIR/weights/fixture.gguf"
+# Minimal GGUF v3 header for verifier/stub conformance (no tensor data).
+printf 'GGUF\003\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000\000' > "$DIR/weights/fixture.gguf"
 printf '\002\0\0\0\0\0\0\0{}' > "$DIR/weights/fixture/model.safetensors"
 printf 'template fixture\n' > "$DIR/weights/tool template.jinja"
 hash() { sha256sum < "$DIR/weights/$1" | cut -d ' ' -f 1; }

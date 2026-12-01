@@ -25,9 +25,13 @@ govcode-0.1.0/bin/govcode attest verify -key /media/xfer/release.pub -bundle gov
 govcode-0.1.0/bin/govcode model verify -dir /media/xfer/models -key /media/xfer/models.pub
 ```
 
-The `model verify` command checks the lock signature and then re-hashes the selected model's weight files, which takes several minutes for 18 GB. It selects the lock's default model unless you pass `--model ID`; run it once for each model you plan to load. Do not load a model until its verification succeeds.
+The check on transfer media is preliminary. `model verify` checks the lock signature and re-hashes the selected model's weight files, which takes several minutes for 18 GB. It selects the lock's default model unless you pass `--model ID`; run it once for each model you plan to load. Do not use that result in place of verification of the protected installed copy before import or launch.
 
 ## 2. Install
+
+**Protect the model installation before verifying or using it, and throughout serving.** For either installation method below, install the model bundle in a location controlled by trusted administrators. Only they may write, rename, or replace the bundle contents or directories, including ancestor directories and symlinks and targets along the paths. Protect the separately provisioned model-signing public key and its path the same way. Give the server and untrusted users no write or rename access. Making files read-only is not sufficient if a parent directory permits replacement.
+
+Copy `models.lock.json` and `models.lock.json.sig` together, unchanged. Provision the trusted public key separately at `/etc/govcode/trust/models.pub` (the launcher default), or point `GOVCODE_MODEL_KEY` to an administrator-controlled key outside the bundle. Confirm the key fingerprint out of band. If verification fails, restore the approved key and signed pair or re-stage and sign through the approved process. Do not bypass verification.
 
 ### RHEL 8 or 9: RPM (recommended)
 
@@ -104,30 +108,31 @@ System dependencies (listed in the SBOM): `git` ≥ 2.38, `bubblewrap`, `bash`, 
 install -m 644 govcode-0.1.0/deploy/ollama/govcode-ollama.service /etc/systemd/system/ollama.service && systemctl daemon-reload && systemctl enable --now ollama
 ```
 
+Before importing into Ollama, verify the protected installed copy for the exact model to be imported. The command checks files pinned in the signed lock; it does not authenticate the bundle's root `Modelfile.*`. Use a Modelfile separately approved by your administrator, protect it from modification or replacement, and ensure it references the verified weights.
+
 ```bash
-cd /opt/govcode/models && sudo -u ollama ollama create govcode-devstral:24b-q4km -f Modelfile.devstral-small-24b
+govcode model verify -dir /opt/govcode/models -model devstral-small-24b -key /etc/govcode/trust/models.pub &&
+  (cd /opt/govcode/models && sudo -u ollama ollama create govcode-devstral:24b-q4km -f Modelfile.devstral-small-24b)
 ```
 
 ```bash
 curl -s http://127.0.0.1:11434/api/tags
 ```
 
-The service starts a loopback-only Ollama daemon independently of Govcode. Strict Ollama policies require `model.verify_digest: true`. With that setting, Govcode preflight must verify the lock signature against `trust.model_keys` and select the model before querying the daemon. Omit `model.served_name` or set it to the exact signed `serve.ollama_name`. Preflight fails if it cannot establish that trust or if Ollama does not report the pinned `serve.ollama_manifest_digest` for the signed name. This checks only what the daemon reports at preflight; it does not attest the daemon or prevent later tag changes. Restrict write access to the Ollama model store and do not re-import or retag models while Govcode is running. For a digest mismatch, check the staged weights, Modelfile, and Ollama version rather than editing the signed lock.
+The service starts a loopback-only Ollama daemon independently of Govcode. Strict Ollama policies require `model.verify_digest: true`. With that setting, Govcode preflight must verify the lock signature against `trust.model_keys` and select the model before querying the daemon. Omit `model.served_name` or set it to the exact signed `serve.ollama_name`. Preflight fails if it cannot establish that trust or if Ollama does not report the pinned `serve.ollama_manifest_digest` for the signed name. Inference uses the same endpoint and signed model name as preflight, without following redirects. This checks only what the daemon reports at preflight; it does not attest the daemon or prevent daemon replacement or later tag changes. Restrict write access to the Ollama model store and do not re-import or retag models while Govcode is running. For a digest mismatch, check the staged weights, Modelfile, and Ollama version rather than editing the signed lock.
 
 `num_ctx` is set in three places, and all three must agree: the Modelfile (`PARAMETER num_ctx 32768`), the lock (`serve.num_ctx`), and the policy (`model.num_ctx`). govcode also sends `num_ctx` on every request through Ollama's native `/api/chat` endpoint (the `/v1` OpenAI shim ignores it), and refuses to start if the policy and the lock disagree.
 
-For vLLM or llama.cpp, use `deploy/vllm/serve.sh` or `deploy/llamacpp/serve.sh`. Both verify the signed lock and model files before starting the server on `127.0.0.1`. Neither starts if the trusted public key is missing or unreadable, or if the detached signature is missing or invalid. Even a whitespace edit that leaves the JSON valid invalidates the signature.
-
-Copy `models.lock.json` and `models.lock.json.sig` together, unchanged. Separately provision the trusted public key at `/etc/govcode/trust/models.pub` (the default), or set `GOVCODE_MODEL_KEY` to an administrator-controlled key outside the staged directory. Confirm its fingerprint out of band. If verification fails, check the approved key and restore the approved signed pair, or re-stage and sign through the approved process. Do not bypass verification. Keep installed model files read-only to the server and untrusted users after verification.
+For vLLM or llama.cpp, use `deploy/vllm/serve.sh` or `deploy/llamacpp/serve.sh` with the protected installed bundle. The launcher performs the final verification of the signed lock and pinned files immediately before starting the server on `127.0.0.1`. Neither launcher starts if the trusted public key is missing or unreadable, or if the detached signature is missing or invalid. Even a whitespace edit that leaves the JSON valid invalidates the signature. The launchers do not enforce filesystem ownership, prevent changes after verification, or attest an independently started server. Stop serving before replacing the bundle and restart through the verified launcher.
 
 Set `model.backend` to `openai`, leave the Ollama-only `model.verify_digest` off, and set `model.endpoint` to `http://127.0.0.1:8000/v1` (vLLM) or `http://127.0.0.1:8080/v1` (llama.cpp). This policy setting does not affect the launcher signature check.
 
-The launchers accept only hardware-tuning options after the model ID: `--tensor-parallel-size N` and `--gpu-memory-utilization FRACTION` for vLLM; `--gpu-layers N` (`-ngl`) and `--threads N` (`-t`) for llama.cpp. Model paths, templates, context length, and network binding cannot be overridden through trailing arguments.
+The launchers accept only hardware-tuning options after the model ID: `--tensor-parallel-size N` and `--gpu-memory-utilization FRACTION` for vLLM; `--gpu-layers N` (`-ngl`) and `--threads N` (`-t`) for llama.cpp. Model paths, templates, context length, and network binding cannot be overridden through trailing arguments. The verified model paths for both launchers, and the llama.cpp template path if present, must be absolute, valid UTF-8, and free of control characters. Spaces are supported.
 
 From a source checkout with `jq` installed, run `bash scripts/e2e/model-launch.sh /path/to/built/govcode` to test both launchers with the built CLI and stub servers. No GPU or model download is needed.
 
 - **vLLM** serves the first-party safetensors, not the GGUF. Stage with `GOVCODE_STAGE_UPSTREAM=1` so they land in `weights/<model-id>/`. `govcode model verify` then checks every file there against the lock and refuses any file the lock does not list, because vLLM loads weight files from that directory by pattern. `deploy/vllm/serve.sh` runs it with `-upstream`, so a staging without those files fails instead of passing. The serving host also needs a C compiler and the Python headers (`gcc` and `python3-devel` on RHEL). Triton compiles a small CUDA driver shim at startup and fails with `Python.h: No such file or directory` without them.
-- **llama.cpp** uses the chat template pinned in the lock (`serve.llamacpp_chat_template`) instead of the one embedded in the GGUF. Devstral-Small-2507's first-party GGUF embeds a template with no tool support, so the model never calls a tool. `serve.sh` also sets `-np 1`, so the single session gets the whole `num_ctx`.
+- **llama.cpp** requires exactly one pinned, unsplit little-endian GGUF v2 or v3 (up to 64 MiB for the header and metadata check). Split GGUF filenames, split metadata, and multi-file artifacts are unsupported. The launcher uses the chat template pinned in the lock (`serve.llamacpp_chat_template`) instead of the one embedded in the GGUF. Devstral-Small-2507's first-party GGUF embeds a template with no tool support, so the model never calls a tool. `serve.sh` also sets `-np 1`, so the single session gets the whole `num_ctx`.
 
 Hardware for a 32k context at Q4_K_M:
 

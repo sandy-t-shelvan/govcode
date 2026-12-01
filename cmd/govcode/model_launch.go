@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/sandy-t-shelvan/govcode/internal/modelpin"
 )
@@ -37,15 +39,35 @@ func writeModelLaunch(w io.Writer, dir string, m *modelpin.Model, upstream bool)
 		launch.ModelPath = filepath.Join(dir, "weights", m.ID)
 		launch.ToolParser = m.Serve.VLLMToolParser
 	} else {
-		if len(m.Artifact.Files) == 0 || !strings.EqualFold(filepath.Ext(m.Artifact.Files[0].Path), ".gguf") {
-			return fmt.Errorf("model %s has no pinned GGUF as its first artifact", m.ID)
+		if len(m.Artifact.Files) != 1 || !strings.EqualFold(filepath.Ext(m.Artifact.Files[0].Path), ".gguf") {
+			return fmt.Errorf("model %s: llama.cpp launch requires exactly one pinned GGUF artifact; multi-file inputs are unsupported", m.ID)
 		}
 		launch.ModelPath = filepath.Join(dir, "weights", m.Artifact.Files[0].Path)
+	}
+	if err := checkLaunchPath("model", launch.ModelPath); err != nil {
+		return err
+	}
+	if !upstream {
 		if tmpl := m.Serve.LlamaCppChatTemplate; tmpl != nil {
 			launch.ChatTemplate = filepath.Join(dir, "weights", tmpl.Path)
+			if err := checkLaunchPath("chat template", launch.ChatTemplate); err != nil {
+				return err
+			}
+		}
+		if err := modelpin.CheckSingleFileGGUF(launch.ModelPath); err != nil {
+			return fmt.Errorf("model %s: %w", m.ID, err)
 		}
 	}
 	return json.NewEncoder(w).Encode(launch)
+}
+
+// JSON preserves valid UTF-8 and both launchers use quoted arguments, but
+// Bash command substitution strips trailing newlines and cannot carry NUL bytes.
+func checkLaunchPath(kind, path string) error {
+	if !filepath.IsAbs(path) || !utf8.ValidString(path) || strings.IndexFunc(path, unicode.IsControl) >= 0 {
+		return fmt.Errorf("unsupported launch %s path: must be absolute UTF-8 without control characters", kind)
+	}
+	return nil
 }
 
 // canonicalAbsPath resolves symlinks starting from an absolute path.
