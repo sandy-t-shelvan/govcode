@@ -694,6 +694,9 @@ func cmdModel(ctx context.Context, args []string) error {
 		if len(keys) > 0 {
 			trusted, err := loadPubs(keys)
 			if err != nil {
+				if *launchJSON {
+					return fmt.Errorf("trusted model key: %w", err)
+				}
 				return err
 			}
 			lk, kid, err := modelpin.LoadVerified(lockPath, trusted)

@@ -4,20 +4,18 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 
 	"github.com/sandy-t-shelvan/govcode/internal/modelpin"
 )
 
-// writeModelLaunch receives the selected model only after signature and file checks.
+// writeModelLaunch receives the canonical bundle directory and the selected
+// model after signature and file checks.
 func writeModelLaunch(w io.Writer, dir string, m *modelpin.Model, upstream bool) error {
 	if m.Serve.NumCtx <= 0 {
 		return fmt.Errorf("model %s has no valid launch context length", m.ID)
-	}
-	dir, err := filepath.Abs(dir)
-	if err != nil {
-		return err
 	}
 	launch := struct {
 		NumCtx       int    `json:"num_ctx"`
@@ -50,26 +48,40 @@ func writeModelLaunch(w io.Writer, dir string, m *modelpin.Model, upstream bool)
 	return json.NewEncoder(w).Encode(launch)
 }
 
+// canonicalAbsPath resolves symlinks starting from an absolute path.
+func canonicalAbsPath(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		if filepath.VolumeName(path) != "" || (path != "" && os.IsPathSeparator(path[0])) {
+			// Let filepath handle Windows drive-relative and rooted paths.
+			abs, err := filepath.Abs(path)
+			if err != nil {
+				return "", err
+			}
+			return filepath.EvalSymlinks(abs)
+		}
+		cwd, err := os.Getwd()
+		if err != nil {
+			return "", err
+		}
+		// Do not use Abs or Join here: cleaning would fold .. before
+		// resolving a symlink in the path or working directory.
+		path = cwd + string(filepath.Separator) + path
+	}
+	return filepath.EvalSymlinks(path)
+}
+
 // Resolve once and use the checked paths for verification and launch. In
 // particular, don't reopen the original key alias after checking its target.
 func modelLaunchPaths(dir string, keys []string) (string, []string, error) {
-	bundle, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return "", nil, err
-	}
-	bundle, err = filepath.Abs(bundle)
+	bundle, err := canonicalAbsPath(dir)
 	if err != nil {
 		return "", nil, err
 	}
 	trustedPaths := make([]string, 0, len(keys))
 	for _, key := range keys {
-		resolved, err := filepath.EvalSymlinks(key)
+		resolved, err := canonicalAbsPath(key)
 		if err != nil {
 			return "", nil, fmt.Errorf("trusted model key: %w", err)
-		}
-		resolved, err = filepath.Abs(resolved)
-		if err != nil {
-			return "", nil, err
 		}
 		rel, err := filepath.Rel(bundle, resolved)
 		if err != nil {
