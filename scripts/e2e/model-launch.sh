@@ -61,8 +61,8 @@ grep -Fx -- "$DIR/weights/tool template.jinja" "$STARTED"
 grep -Fx -- 8192 "$STARTED"
 
 cp "$LOCK" "$TMP/original.json"
-# Preserve valid JSON so failure demonstrates signature enforcement.
-printf '\n' >> "$LOCK"
+# Change a signed launch setting without regenerating the detached signature.
+jq '.models[0].serve.num_ctx = 4096' "$TMP/original.json" > "$LOCK"
 refuses "$VLLM" 'does not verify against any trusted key'
 refuses "$LLAMA" 'does not verify against any trusted key'
 cp "$TMP/original.json" "$LOCK"
