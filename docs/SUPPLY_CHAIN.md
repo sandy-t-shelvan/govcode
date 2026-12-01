@@ -82,6 +82,8 @@ The policy restricts models by origin:
 
 Why Devstral is the default: the FY2026 NDAA (§1532) bars DeepSeek from DoD use and contractors, and further restrictions on PRC-origin AI are in progress. Qwen is published by Alibaba Cloud (PRC). Both models are Apache-2.0. Decide with your AO and counsel before an exception, and re-run `govcode eval` on whichever model you deploy (see [EVAL.md](EVAL.md)).
 
+Current decision: Qwen3-Coder is not used without an AO origin exception. See [decisions/0001](decisions/0001-qwen3-coder-not-used.md).
+
 ### Pipeline
 
 ```
