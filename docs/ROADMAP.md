@@ -6,6 +6,7 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 |---|---|---|
 | GOV-1 Local model pipeline | GOV-6 network guard, GOV-7 backends + num_ctx, GOV-8 tool-call recovery | Done |
 | | GOV-9 model staging | Code done; **staging run pending** (low-side host, about 80 GB) |
+| | GOV-49 verify signed model lock at startup | In Progress: vLLM and llama.cpp launcher verification and Ollama preflight ([PR #44](https://github.com/sandy-t-shelvan/govcode/pull/44)). |
 | | GOV-10 10-task eval | Harness done, scoring validated; **target-model run pending on GPU** |
 | | GOV-50 Devstral Ollama sampler gap | In Progress |
 | | GOV-40 real local model, air-gapped (CPU) | Done: Granite-3.3-8B on CPU in a loopback-only namespace scored 3/10 tasks with 97% valid tool calls; 5 real-model bugs fixed (see EVAL.md). Not a Devstral result |
