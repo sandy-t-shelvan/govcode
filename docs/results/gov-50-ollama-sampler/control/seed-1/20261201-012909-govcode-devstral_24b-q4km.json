@@ -1,0 +1,87 @@
+{
+  "model": "govcode-devstral:24b-q4km",
+  "num_ctx": 32768,
+  "started": "2026-12-01T01:28:43Z",
+  "results": [
+    {
+      "id": "04-cpp-auto-ptr",
+      "language": "C++",
+      "title": "Port std::auto_ptr to C++17",
+      "passed": false,
+      "check_output": "sensor_bus.cpp: In member function ‘void SensorBus::attach(Sensor*)’:\nsensor_bus.cpp:10:28: error: use of deleted function ‘std::unique_ptr\u003c_Tp, _Dp\u003e\u0026 std::unique_ptr\u003c_Tp, _Dp\u003e::operator=(const std::unique_ptr\u003c_Tp, _Dp\u003e\u0026) [with _Tp = Sensor; _Dp = std::default_delete\u003cSensor\u003e]’\n   10 |         slots_[count_++] = p;\n      |                            ^\nIn file included from /usr/include/c++/11/memory:76,\n                 from sensor_bus.h:3,\n                 from sensor_bus.cpp:2:\n/usr/include/c++/11/bits/unique_ptr.h:469:19: note: declared here\n  469 |       unique_ptr\u0026 operator=(const unique_ptr\u0026) = delete;\n      |                   ^~~~~~~~\nmake: *** [Makefile:7: test_04] Error 1\n",
+      "metrics": {
+        "turns": 30,
+        "calls_emitted": 30,
+        "parsed_by": {
+          "native": 30
+        },
+        "unknown_tool": 0,
+        "schema_invalid": 0,
+        "exec_ok": 17,
+        "exec_error": 13,
+        "no_call_turns": 0,
+        "context_trims": 0,
+        "prompt_tokens": 102933,
+        "completion_tokens": 1831,
+        "model_time_ns": 25600864210,
+        "finished": false,
+        "stop_reason": "max_turns"
+      },
+      "valid_call_rate": 1,
+      "changed": [
+        "sensor_bus.h",
+        "sensor_bus.cpp"
+      ],
+      "duration_s": 26.001978559
+    },
+    {
+      "id": "09-cobol-perform-varying",
+      "language": "COBOL",
+      "title": "Annual total skips December",
+      "passed": false,
+      "check_output": "ANNUAL=   6600.00\nmake: *** [Makefile:2: test] Error 1\n",
+      "metrics": {
+        "turns": 30,
+        "calls_emitted": 30,
+        "parsed_by": {
+          "native": 30
+        },
+        "unknown_tool": 0,
+        "schema_invalid": 0,
+        "exec_ok": 4,
+        "exec_error": 26,
+        "no_call_turns": 0,
+        "context_trims": 0,
+        "prompt_tokens": 142208,
+        "completion_tokens": 4000,
+        "model_time_ns": 53399634839,
+        "finished": false,
+        "stop_reason": "max_turns"
+      },
+      "valid_call_rate": 1,
+      "changed": null,
+      "duration_s": 53.511368797
+    }
+  ],
+  "totals": {
+    "tasks": 2,
+    "run": 2,
+    "passed": 0,
+    "calls_emitted": 60,
+    "valid_calls": 60,
+    "exec_ok": 21,
+    "exec_error": 39,
+    "unknown_tool": 0,
+    "schema_invalid": 0,
+    "no_call_turns": 0,
+    "turns": 60,
+    "parsed_by": {
+      "native": 60
+    },
+    "finished": 0,
+    "prompt_tokens": 245141,
+    "output_tokens": 5831,
+    "model_seconds": 79.000499049
+  },
+  "complete": true
+}
