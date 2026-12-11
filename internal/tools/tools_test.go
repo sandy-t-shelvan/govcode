@@ -39,10 +39,13 @@ func call(t *testing.T, s *Set, name string, args map[string]any) (string, error
 func TestJail(t *testing.T) {
 	e := repo(t, map[string]string{"a.c": "x"})
 	outside := t.TempDir()
-	os.Symlink(outside, filepath.Join(e.Jail.Root, "escape"))
-	os.Symlink(".git/config", filepath.Join(e.Jail.Root, "gitlink"))
-	os.Symlink(".git", filepath.Join(e.Jail.Root, "gitdir"))
-	os.Symlink("a.c", filepath.Join(e.Jail.Root, "alias.c"))
+	for link, target := range map[string]string{"escape": outside, "gitlink": ".git/config", "gitdir": ".git", "alias.c": "a.c"} {
+		// A missing link would be a non-existent path, which Resolve allows,
+		// and the failure would read like a jail bypass.
+		if err := os.Symlink(target, filepath.Join(e.Jail.Root, link)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
 	for _, bad := range []string{"../x", "/etc/passwd", ".git/config", "src/../../x", "escape/secret", ".govcode/policy.json", "sub/.git/hooks/pre-commit", "gitlink", "gitdir", "alias.c/../../.git/HEAD"} {
 		if _, err := e.Jail.Resolve(bad); err == nil {
 			t.Errorf("Resolve(%q) allowed", bad)
