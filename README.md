@@ -48,7 +48,7 @@ govcode audit verify  -- chain, signatures, objects, and every anchor in main's 
 ## Quick start (development, warn mode)
 
 ```bash
-go build -o bin/govcode ./cmd/govcode        # Go 1.27.4 (pinned in go.mod), no network needed
+go build -o bin/govcode ./cmd/govcode        # Go 1.27.5 (pinned in go.mod), no network needed
 ```
 
 ```bash
