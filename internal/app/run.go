@@ -362,14 +362,21 @@ func (a *App) execute(ctx context.Context, o RunOptions, st *runstate.State, bac
 	if err != nil {
 		return nil, err
 	}
+	// The stored diff is what the reviewer signs. The scans read a text
+	// diff: git otherwise collapses a NUL or a binary attribute to
+	// "Binary files differ", and the commit still contains the bytes.
+	scanDiff, err := a.Repo.DiffText(base, head)
+	if err != nil {
+		return nil, err
+	}
 	var blocked []string
 	if maxLevel != marking.Unknown {
-		if fs := marking.Above(addedLines(diff), maxLevel); len(fs) > 0 {
+		if fs := marking.Above(addedLines(scanDiff), maxLevel); len(fs) > 0 {
 			blocked = append(blocked, fmt.Sprintf("spillage: %d added line(s) marked %s, above repository level %s", len(fs), marking.Highest(fs), maxLevel))
 			sess.Record("spillage_blocked", map[string]any{"proposal": id, "where": "proposal diff", "lines": len(fs), "level": marking.Highest(fs).String()})
 		}
 	}
-	for _, f := range secrets.ScanDiff(diff, p.SecretAllow()) {
+	for _, f := range secrets.ScanDiff(scanDiff, p.SecretAllow()) {
 		blocked = append(blocked, fmt.Sprintf("secret: %s at %s:%d", f.Kind, f.File, f.Line))
 		sess.Record("secret_found", map[string]any{"proposal": id, "file": f.File, "line": f.Line, "kind": f.Kind})
 	}
