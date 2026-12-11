@@ -26,7 +26,7 @@
 ## Rules
 
 - **Standard library only.** A new Go module, npm package or system tool needs a Jira story, a security review and an SBOM update.
-- **Toolchain.** `go.mod` pins Go `1.27.4`, and older toolchains refuse to build. Bump it when govulncheck reports a fixed vulnerability.
+- **Toolchain.** `go.mod` pins Go `1.27.5`, and older toolchains refuse to build. Bump it when govulncheck reports a fixed vulnerability.
 - **Never lower the coverage floor** or skip, disable or quarantine a test to get green. Fix the cause.
 - **Fuzz crashers are regressions.** Commit the input that `go test -fuzz` writes under `testdata/fuzz/`, together with the fix.
 - **No real code, data or markings from a classified system** may enter this repository, which lives on the low side.
