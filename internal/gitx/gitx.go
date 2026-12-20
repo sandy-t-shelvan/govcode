@@ -157,10 +157,11 @@ func (r *Repo) DiffText(base, head string) (string, error) {
 	return r.Git("diff", "--no-color", "--text", "--no-ext-diff", "--no-textconv", base, head)
 }
 
-// BinaryPaths lists the files whose new content git's own test calls
-// binary: a NUL in the first 8000 bytes. UTF-16 text, compressed files and
-// office documents look like that, and a line scan cannot read them, so a
-// marking or secret inside would pass DiffText's scans.
+// BinaryPaths lists the files whose new content holds a NUL anywhere (git
+// itself looks only at the first 8000 bytes, GOV-65). UTF-16 text,
+// compressed files and office documents look like that, and a line scan
+// cannot read them, so a marking or secret inside would pass DiffText's
+// scans.
 func (r *Repo) BinaryPaths(base, head string) ([]string, error) {
 	out, err := r.Git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head)
 	if err != nil {
@@ -177,7 +178,7 @@ func (r *Repo) BinaryPaths(base, head string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		if strings.IndexByte(blob[:min(len(blob), 8000)], 0) >= 0 {
+		if strings.IndexByte(blob, 0) >= 0 {
 			bins = append(bins, f[i+1])
 		}
 	}
