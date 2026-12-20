@@ -2,7 +2,26 @@
 
 ## Unreleased
 
+## 0.4.0 (2026-12-20)
+
+Security release: fixes to the file tools, the proposal scans and the tool-call text fallback (GOV-51 to GOV-58, GOV-65, GOV-66), Go 1.27.5 (GOV-63), and model servers that verify the signed model lock before they start (GOV-49).
+
+**Signing.** This tag ships no signed artifacts. Build and sign it on the site's controlled build host with the site release key (docs/SUPPLY_CHAIN.md):
+
+    scripts/build-release.sh 0.4.0 /secure/release.key
+
+The build is reproducible, so `bin/govcode` must match the SHA-256 recorded for this tag in the tag message.
+
+**Upgrade notes.** Go 1.27.5 is required to build. A proposal that adds or changes a binary file is now blocked, no file can be created under a path `read_file` rules deny, and launching vLLM or llama.cpp needs the model-signing public key. See Behaviour changes.
+
 ### Security fixes
+- File tools apply read and edit rules to the file a symlink points at as well as to the link's own name. A link with an allowed name (`src/alias.h -> ../keys/creds.h`, or a linked directory) could read or edit a file the policy protects, or reach `.git` or `.govcode` (GOV-51).
+- `GOVCODE.md` conventions files load through the path jail and `read_file` rules, and are opened without following a link. A sandboxed command could plant `sub/GOVCODE.md -> /any/host/file`, and the next `read_file` in that directory put the host file into the model's context (GOV-56).
+- `create_file` with `overwrite=true` applies `edit_file` and `read_file` rules, so it can no longer replace a key or certificate those rules protect. It also no longer tells the model whether a read-protected file exists (GOV-57).
+- The proposal's spillage and secret scans see content git shows as "Binary files differ": they read a `--text --no-textconv` diff. An added line starting with `++ ` is scanned instead of being taken for a file header (GOV-58).
+- Content the scans cannot read, such as UTF-16 text (a NUL after every ASCII character), is no longer shown or proposed: `read_file`, `search`, conventions files and the proposal scans check for a NUL anywhere in the file, not only in git's first 8000 bytes (GOV-58, GOV-65).
+- Go 1.27.5 fixes four reachable standard-library vulnerabilities in Go 1.27.4: GO-2026-7038, GO-2026-7049, GO-2026-7051 and GO-2026-7052 (GOV-63).
+- `deploy/vllm/serve.sh` and `deploy/llamacpp/serve.sh` start a model only after `govcode model verify -key` checks the signed lock with a separately provisioned model-signing public key, and they launch with the settings from the verified lock. Strict Ollama policies require the model digest check (GOV-49).
 - The fenced JSON tool-call fallback no longer ends a call at a code fence inside an argument. An edit whose text contained a markdown sample was applied with only the text before it, and a fenced call written in that sample could run (GOV-54).
 - The Mistral tool-call fallback no longer splits a call on `[TOOL_CALLS]` inside its JSON arguments. An edit whose text contained that marker was dropped, and a truncated edit could run the command written inside the argument (`make` and `gcc` are allowlisted). This applies to both the `name[ARGS]{…}` and the `[{"name":…}]` forms (GOV-52).
 - The Qwen3-Coder XML tool-call fallback refuses a reply whose call body is not a list of distinct parameters the tool has. A `</parameter>` inside a value used to apply an edit cut short or to a different path, and a `</function>` inside one let another parser run the call written after it. A recovered Qwen call with a parameter the tool does not have, or with a tag glued to text when its other tags are on their own lines (as Qwen3-Coder writes them), is now refused instead of having that parameter dropped or added (GOV-55). See docs/SECURITY.md, known limitation 9, for the case the parser cannot detect.
@@ -11,6 +30,11 @@
 - Commands (`run_command`, `run_tests`, site hooks, analyzers) can no longer read files that `read_file` rules deny or ask for: such files are masked inside the sandbox, and git data is hidden while read rules exist, so history cannot reveal them (GOV-47). New policy fields `sandbox.expose` and `sandbox.expose_git` opt specific paths, or git, back in. Policies that use them do not load in v0.3.0.
 
 ### Behaviour changes
+- A proposal that adds or changes a file containing a NUL byte (UTF-16 text, images, archives, office documents) is `blocked`: "binary content cannot be scanned for markings or secrets". Add such files outside govcode (GOV-58, GOV-65).
+- `read_file` refuses a file with a NUL anywhere in it, `search` withholds matching lines that contain one, and a binary `GOVCODE.md` is not loaded (GOV-56, GOV-65).
+- `create_file` checks `read_file` rules before it looks for an existing file, so no file can be created under a read-denied path. An ask rule still allows it once a human approves (GOV-57).
+- The vLLM and llama.cpp launchers refuse to start without the model-signing public key, a valid lock signature, or with a lock edited after signing. docs/DEPLOYMENT.md covers provisioning the key (GOV-49).
+- Building needs Go 1.27.5; `go.mod` makes older toolchains refuse (GOV-63).
 - The tool-call text fallback no longer combines formats in one reply. A ```` ```json ```` fence, a JSON-led fence, or a `<function=NAME>` tag before a call in another format means that call is not recovered, and the model is asked again. Calls are read back to back from where the format starts, so a call after other text in the same reply is not recovered either. A fenced block is read as a call only when it is untagged or tagged `json` and its body starts with `{` or `[`; prose before the JSON inside the fence is no longer stripped (GOV-66).
 - The Mistral text fallback tries the older `[TOOL_CALLS][{"name":…}]` form first, also when it follows whitespace, prose or a code fence. The `name[ARGS]{…}` scan stops at the first text that is not a call instead of searching for the next `[TOOL_CALLS]`, so `[TOOL_CALLS]x{…} then [TOOL_CALLS]read_file[ARGS]{…}` recovers no call (GOV-52).
 - With read rules in the policy, git commands inside the sandbox fail unless `sandbox.expose_git: true`. The example policy no longer lists `run_command(git *)`.
@@ -34,6 +58,13 @@
 - docs/EVAL.md: Devstral-Small-2507 BF16 on vLLM, three seeds: 29/30 tasks passed, 100% valid tool calls (GOV-9).
 - `govcode eval -seed` sets the sampling seed (default 42, as before).
 - docs/EVAL.md: Devstral-Small-2507 Q4_K_M on an RTX PRO 6000 GPU via llama.cpp, three seeds: 27/30 tasks passed, 100% valid tool calls (GOV-10).
+- `scripts/e2e/model-launch.sh` checks that both launchers refuse an unsigned or edited lock and a missing or untrusted key before the runtime starts (GOV-49).
+- docs/results/gov-50-ollama-sampler: changing Ollama's `top_p` and `min_p` for Devstral did not close the gap to llama.cpp (0/6 on tasks 04 and 09 in both arms). Prefer llama.cpp or vLLM for Devstral (GOV-50).
+- docs/decisions/0001-qwen3-coder-not-used.md: Qwen3-Coder is not used without a written, time-limited exception from the site's Authorizing Official, because of its origin (GOV-1).
+
+### Known limitations
+- Qwen3-Coder XML tool calls written as text have no escaping, so markup inside an argument can still read as further calls or parameters. docs/SECURITY.md, limitation 9; follow-up GOV-64. Devstral, the default model, uses the Mistral format.
+- Clean filters set in a model-written `.gitattributes` (for example `filter=lfs`) and banner detection in files with CR-only line endings are not covered by the proposal scans yet.
 
 ## 0.3.0 (2026-11-19)
 
