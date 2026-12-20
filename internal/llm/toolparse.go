@@ -201,10 +201,12 @@ func (n nameArgs) toCall(src string) ToolCall {
 	return ToolCall{Name: n.Name, Args: normalizeArgs(a), Source: src}
 }
 
-// parseHermes reads Hermes/Qwen2.5 calls. The JSON object is scanned with
-// string boundaries, so a </tool_call> inside an argument is not the end of
-// the call and is not the start of another one. A <tool_call> that is not
-// one JSON object followed by </tool_call> contributes no call.
+// parseHermes reads Hermes/Qwen2.5 calls. Each <tool_call> must hold one
+// JSON object, scanned with string boundaries, followed by </tool_call> or
+// the end of the reply (servers use the closer as a stop sequence). A
+// </tool_call> inside an argument therefore neither ends the call nor
+// starts another. The first <tool_call> that is not such a call ends the
+// scan: searching on would run a call written inside its arguments.
 func parseHermes(s string, _ map[string]ToolSpec) ([]ToolCall, string) {
 	const open, closeTag = "<tool_call>", "</tool_call>"
 	if !strings.Contains(s, open) {
@@ -220,71 +222,22 @@ func parseHermes(s string, _ map[string]ToolSpec) ([]ToolCall, string) {
 		}
 		start := i + rel
 		b.WriteString(s[i:start])
-		raw, n, ok := scanJSONValue(s[start+len(open):])
-		after := start + len(open)
-		var tail string
-		if ok {
-			after += n
-			tail = strings.TrimLeft(s[after:], " \t\r\n")
-		}
+		obj := skipSpace(s, start+len(open))
+		n, ok := jsonObjectEnd(s[obj:])
+		j := skipSpace(s, obj+n)
 		var na nameArgs
-		if !ok || !strings.HasPrefix(tail, closeTag) || json.Unmarshal([]byte(RepairJSON(raw)), &na) != nil || na.Name == "" {
-			// Not one object closed by </tool_call>. Stop. Searching again
-			// would treat a call written inside the argument as a real one.
+		if !ok || (j < len(s) && !strings.HasPrefix(s[j:], closeTag)) ||
+			json.Unmarshal([]byte(RepairJSON(s[obj:obj+n])), &na) != nil || na.Name == "" {
 			b.WriteString(s[start:])
 			break
 		}
 		calls = append(calls, na.toCall(SourceHermes))
-		i = after + (len(s[after:]) - len(tail)) + len(closeTag)
+		i = j + len(closeTag)
 	}
 	if len(calls) == 0 {
 		return nil, s
 	}
 	return calls, strings.TrimSpace(b.String())
-}
-
-// scanJSONValue returns the first JSON object or array in s, which may
-// start with whitespace. n is the number of bytes consumed, including that
-// whitespace. Strings are respected, so a brace or bracket inside a string
-// does not change the depth.
-func scanJSONValue(s string) (raw string, n int, ok bool) {
-	i := 0
-	for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
-		i++
-	}
-	if i >= len(s) || (s[i] != '{' && s[i] != '[') {
-		return "", 0, false
-	}
-	start := i
-	var stack []byte
-	inStr, esc := false, false
-	for ; i < len(s); i++ {
-		c := s[i]
-		switch {
-		case esc:
-			esc = false
-		case inStr && c == '\\':
-			esc = true
-		case c == '"':
-			inStr = !inStr
-		case inStr:
-		case c == '{' || c == '[':
-			stack = append(stack, c)
-		case c == '}' || c == ']':
-			if len(stack) == 0 {
-				return "", 0, false
-			}
-			open := stack[len(stack)-1]
-			if (c == '}' && open != '{') || (c == ']' && open != '[') {
-				return "", 0, false
-			}
-			stack = stack[:len(stack)-1]
-			if len(stack) == 0 {
-				return s[start : i+1], i + 1, true
-			}
-		}
-	}
-	return "", 0, false
 }
 
 // v11 call head: name, then optional [ARGS]. The JSON object is not part of

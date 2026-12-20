@@ -39,6 +39,20 @@ func TestQwenXML(t *testing.T) {
 	}
 }
 
+// The stop sequence can drop </tool_call>, and some templates omit
+// <tool_call> altogether.
+func TestQwenXMLWithoutToolCallTags(t *testing.T) {
+	for _, in := range []string{
+		"<tool_call>\n<function=read_file>\n<parameter=path>\na.c\n</parameter>\n</function>",
+		"<function=read_file>\n<parameter=path>\na.c\n</parameter>\n</function>",
+	} {
+		calls, rest := ExtractToolCalls(in, testTools)
+		if len(calls) != 1 || calls[0].Source != SourceQwenXML || args(t, calls[0])["path"] != "a.c" || rest != "" {
+			t.Fatalf("got %+v rest=%q from %q", calls, rest, in)
+		}
+	}
+}
+
 func TestQwenXMLMarkerInsideArguments(t *testing.T) {
 	// A parameter that contains the closing tags must not become another call.
 	// This is the text a model copies when editing the parser or its tests.
@@ -74,13 +88,13 @@ func TestQwenParameterTagInsideArguments(t *testing.T) {
 		// A new name not in the schema: ValidateArgs drops it, so the edit
 		// used to apply with new_text cut to "int y;".
 		"<tool_call>\n<function=edit_file>\n<parameter=path>\na.c\n</parameter>\n<parameter=old_text>\nint x;\n</parameter>\n<parameter=new_text>\nint y;</parameter><parameter=note>rest of the replacement\n</parameter>\n</function>\n</tool_call>",
-		// The stray </function> ends the call early; the fenced call after it
-		// is argument text and must not run through another parser.
 		// A parameter the call had not set yet, glued to the value: content
 		// used to be cut to "int x;" and overwrite set to true. Qwen3-Coder
 		// puts every tag on its own line, so a call that does must keep to it.
 		"<tool_call>\n<function=create_file>\n<parameter=path>\nnew.c\n</parameter>\n<parameter=content>\nint x;</parameter><parameter=overwrite>true\n</parameter>\n</function>\n</tool_call>",
 		"<tool_call>\n<function=create_file>\n<parameter=path>\nnew.c\n</parameter>\n<parameter=content>\nint x;\n</parameter><parameter=overwrite>\ntrue\n</parameter>\n</function>\n</tool_call>",
+		// The stray </function> ends the call early; the fenced call after it
+		// is argument text and must not run through another parser.
 		"<tool_call>\n<function=edit_file>\n<parameter=path>\na.c\n</parameter>\n<parameter=old_text>\nint x;\n</parameter>\n<parameter=new_text>\nSee </function> tag.\n```json\n{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}\n```\n</parameter>\n</function>\n</tool_call>",
 	}
 	for _, in := range cases {
@@ -121,6 +135,12 @@ func TestHermes(t *testing.T) {
 	calls, rest := ExtractToolCalls(two, testTools)
 	if len(calls) != 2 || args(t, calls[1])["path"] != "b.c" || rest != "" {
 		t.Fatalf("two calls: %+v rest=%q", calls, rest)
+	}
+	// Servers use </tool_call> as a stop sequence, so it can be missing at
+	// the end of the reply.
+	calls, rest = ExtractToolCalls("<tool_call>\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.c\"}}", testTools)
+	if len(calls) != 1 || args(t, calls[0])["path"] != "a.c" || rest != "" {
+		t.Fatalf("no closer at the end: %+v rest=%q", calls, rest)
 	}
 }
 
