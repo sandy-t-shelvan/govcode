@@ -148,6 +148,7 @@ func TestRunUnscannableContentIsBlocked(t *testing.T) {
 	be := &llm.Scripted{Responses: []llm.Response{
 		{ToolCalls: []llm.ToolCall{{Name: "edit_file", Args: editArgs, Source: llm.SourceNative}}},
 		{ToolCalls: []llm.ToolCall{{Name: "run_command", Args: cmdArgs, Source: llm.SourceNative}}},
+		{ToolCalls: []llm.ToolCall{{Name: "run_tests", Args: json.RawMessage(`{}`), Source: llm.SourceNative}}},
 		{ToolCalls: []llm.ToolCall{{Name: "finish", Args: json.RawMessage(`{"summary":"done"}`), Source: llm.SourceNative}}},
 	}}
 	p, err := a.Run(context.Background(), RunOptions{Task: "set the port", Backend: be})
