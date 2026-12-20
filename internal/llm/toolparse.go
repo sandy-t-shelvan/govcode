@@ -152,19 +152,17 @@ func parseMistral(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 		return nil, s
 	}
 	payload := strings.TrimSpace(s[idx+len("[TOOL_CALLS]"):])
-	// Newer tokenizer format: [TOOL_CALLS]name[ARGS]{...}[TOOL_CALLS]...
-	// A list or object right after the marker is the older format; a v11
-	// scan would skip to a marker inside its strings.
-	if !strings.HasPrefix(payload, "[") && !strings.HasPrefix(payload, "{") {
-		if v11 := parseMistralV11(s[idx+len("[TOOL_CALLS]"):], known); len(v11) > 0 {
-			return v11, strings.TrimSpace(s[:idx])
-		}
-	}
-	payload = RepairJSON(payload)
+	// Older format first: [TOOL_CALLS][{"name":...}] or {"name":...}. A v11
+	// scan of it would read a marker inside its strings as a new call.
+	fixed := RepairJSON(payload)
 	var arr []nameArgs
-	if err := json.Unmarshal([]byte(payload), &arr); err != nil {
+	if err := json.Unmarshal([]byte(fixed), &arr); err != nil {
 		var one nameArgs
-		if json.Unmarshal([]byte(payload), &one) != nil || one.Name == "" {
+		if json.Unmarshal([]byte(fixed), &one) != nil || one.Name == "" {
+			// Newer tokenizer format: name[ARGS]{...}[TOOL_CALLS]...
+			if v11 := parseMistralV11(payload, known); len(v11) > 0 {
+				return v11, strings.TrimSpace(s[:idx])
+			}
 			return nil, s
 		}
 		arr = []nameArgs{one}
@@ -178,37 +176,22 @@ func parseMistral(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	return calls, strings.TrimSpace(s[:idx])
 }
 
-// parseMistralV11 reads back-to-back [TOOL_CALLS]name[ARGS]{...} calls.
-// The marker is recognized only between calls. A marker or brace inside a
-// JSON string is part of that call's arguments, and a call whose object
-// never closes is not mined for a further call: both used to happen when
-// the text was split on the marker before the JSON was parsed, so an edit
-// of a file that mentions the marker was dropped and a truncated edit could
-// run the command written inside its arguments.
+// parseMistralV11 reads back-to-back [TOOL_CALLS]name[ARGS]{...} calls
+// from the start of s. A marker counts only right after a complete call
+// object; a marker or brace inside a JSON string is argument text. The scan
+// stops at the first text that is not a call and never searches ahead for
+// a marker, which may be inside a string. Splitting on the marker before
+// parsing the JSON used to drop an edit of a file that mentions the marker
+// and let a truncated edit run the command written inside its arguments.
 func parseMistralV11(s string, known map[string]ToolSpec) []ToolCall {
 	const marker = "[TOOL_CALLS]"
 	var calls []ToolCall
 	for i := 0; i < len(s); {
 		m := reMistralV11Head.FindStringSubmatchIndex(s[i:])
-		if m == nil || m[0] != 0 {
-			next := strings.Index(s[i:], marker)
-			if next < 0 {
-				break
-			}
-			i += next + len(marker)
-			continue
+		if m == nil {
+			break
 		}
-		name := s[i+m[2] : i+m[3]]
-		hasArgs := m[4] >= 0
 		objStart := i + m[1]
-		if objStart >= len(s) || s[objStart] != '{' {
-			next := strings.Index(s[objStart:], marker)
-			if next < 0 {
-				break
-			}
-			i = objStart + next + len(marker)
-			continue
-		}
 		rel, ok := jsonObjectEnd(s[objStart:])
 		if !ok {
 			break
@@ -218,23 +201,14 @@ func parseMistralV11(s string, known map[string]ToolSpec) []ToolCall {
 		if strings.HasPrefix(s[j:], "</s>") {
 			j = skipSpace(s, j+len("</s>"))
 		}
-		if j >= len(s) || strings.HasPrefix(s[j:], marker) {
-			if _, knownName := known[name]; hasArgs || knownName {
-				calls = append(calls, ToolCall{Name: name, Args: normalizeArgs(json.RawMessage(s[objStart:objEnd])), Source: SourceMistral})
-			}
-			if strings.HasPrefix(s[j:], marker) {
-				i = j + len(marker)
-				continue
-			}
+		if j < len(s) && !strings.HasPrefix(s[j:], marker) {
 			break
 		}
-		// Trailing text after the object: this was not a call. The next
-		// marker, if any, is after the object, so one inside it is not reused.
-		next := strings.Index(s[objEnd:], marker)
-		if next < 0 {
-			break
+		name := s[i+m[2] : i+m[3]]
+		if _, knownName := known[name]; m[4] >= 0 || knownName {
+			calls = append(calls, ToolCall{Name: name, Args: normalizeArgs(json.RawMessage(s[objStart:objEnd])), Source: SourceMistral})
 		}
-		i = objEnd + next + len(marker)
+		i = j + len(marker)
 	}
 	return calls
 }
