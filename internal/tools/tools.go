@@ -235,20 +235,19 @@ func (e *Env) memoryFor(relDir string) string {
 }
 
 // ReadForModel reads a repository file whose bytes will be shown to the
-// model. A missing file is (nil, nil). The jail applies to the requested
-// name and to the path that will actually be opened, including when an
-// ancestor is a symlink. A target outside the repository or under .git or
-// .govcode is refused. read_file rules apply to both paths, so a
-// conventions file cannot be a back door into a file the model is not
-// allowed to read. The file is opened with O_NOFOLLOW after that path is
-// resolved, so a link swapped in after the check is not followed.
+// model. A missing file is (nil, nil). Jail.Resolve follows symlinks,
+// including in ancestors, and refuses a target outside the repository or
+// under .git or .govcode. read_file rules apply to the requested name and
+// to the target (authorizePath), so a conventions file cannot be a back
+// door into a file the model is not allowed to read. The file is opened
+// with O_NOFOLLOW, so a link swapped in after the check is not followed.
 func (e *Env) ReadForModel(rel string) ([]byte, error) {
-	abs, err := e.Jail.Resolve(rel)
+	real, err := e.Jail.Resolve(rel)
 	if err != nil {
 		e.refuseMemory(rel, err)
 		return nil, err
 	}
-	fi, err := os.Lstat(abs)
+	st, err := os.Lstat(real)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -256,57 +255,22 @@ func (e *Env) ReadForModel(rel string) ([]byte, error) {
 		e.refuseMemory(rel, err)
 		return nil, err
 	}
-	// A directory symlink is followed by Lstat for the final component, so
-	// the mode check is not enough: always resolve the path that will be opened.
-	if fi.Mode()&os.ModeSymlink == 0 && !fi.Mode().IsRegular() {
-		return nil, nil
-	}
-	real, err := filepath.EvalSymlinks(abs)
-	if err != nil {
-		e.refuseMemory(rel, err)
-		return nil, err
-	}
-	if !e.Jail.within(real) {
-		err = fmt.Errorf("%w: %s (symlink escapes repository)", ErrOutsideRepo, rel)
-		e.refuseMemory(rel, err)
-		return nil, err
-	}
-	rr, relErr := filepath.Rel(e.Jail.Root, real)
-	if relErr != nil {
-		e.refuseMemory(rel, relErr)
-		return nil, relErr
-	}
-	for _, c := range strings.Split(rr, string(filepath.Separator)) {
-		if deniedComponents[c] {
-			err = fmt.Errorf("access to %s is not permitted", c)
-			e.refuseMemory(rel, err)
-			return nil, err
-		}
-	}
-	st, statErr := os.Lstat(real)
-	if statErr != nil {
-		e.refuseMemory(rel, statErr)
-		return nil, statErr
-	}
 	if !st.Mode().IsRegular() {
 		return nil, nil
 	}
-	linkRel := e.Jail.Rel(abs)
-	realRel := e.Jail.Rel(real)
-	// Authorize the bytes that will be read first, then the name the model
-	// asked for. Either denial skips the file.
-	if realRel != linkRel {
-		if err := e.authorize("read_file", realRel); err != nil {
-			e.refuseMemory(rel, err)
-			return nil, err
-		}
-	}
-	if err := e.authorize("read_file", linkRel); err != nil {
+	if err := e.authorizePath("read_file", rel, real); err != nil {
 		e.refuseMemory(rel, err)
 		return nil, err
 	}
 	data, err := readNoFollow(real)
 	if err != nil {
+		e.refuseMemory(rel, err)
+		return nil, err
+	}
+	// The same test as read_file: UTF-16 or other binary bytes cannot be
+	// read by the spillage check, so they are not put into the prompt.
+	if strings.IndexByte(string(data[:min(len(data), 8000)]), 0) >= 0 {
+		err = fmt.Errorf("%s is a binary file", rel)
 		e.refuseMemory(rel, err)
 		return nil, err
 	}

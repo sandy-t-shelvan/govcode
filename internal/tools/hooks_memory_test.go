@@ -147,9 +147,9 @@ func TestMemoryHonorsReadRulesAndJail(t *testing.T) {
 		t.Fatalf("symlink out of the repository reached the model:\n%s", out)
 	}
 
-	// A directory symlink must be judged by the directory it points at.
-	// keys/GOVCODE.md is the protected text; keys/main.c is ordinary so a
-	// read through the link still returns the source file.
+	// A directory symlink must be judged by the directory it points at:
+	// src/via -> ../keys, and keys/** is denied, so neither keys/main.c nor
+	// keys/GOVCODE.md may reach the model through the link (GOV-51).
 	if err := os.WriteFile(filepath.Join(e.Jail.Root, "keys", "GOVCODE.md"), []byte("DIRECTORY-LINK-SECRET"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -161,11 +161,8 @@ func TestMemoryHonorsReadRulesAndJail(t *testing.T) {
 	}
 	e.MemoryLoaded = map[string]bool{".": true}
 	out, err = call(t, NewSet(e), "read_file", map[string]any{"path": "src/via/main.c"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(out, "DIRECTORY-LINK-SECRET") {
-		t.Fatalf("directory symlink loaded a denied conventions file:\n%s", out)
+	if err == nil || strings.Contains(out, "int z;") || strings.Contains(out, "DIRECTORY-LINK-SECRET") {
+		t.Fatalf("read through a directory link into keys/ was allowed (err %v):\n%s", err, out)
 	}
 
 	// A symlink to an allowed file is still loaded, at the target's bytes.
@@ -193,6 +190,14 @@ func TestMemoryHonorsReadRulesAndJail(t *testing.T) {
 	}
 	if data, err := e.ReadForModel("GOVCODE.md"); err == nil && strings.Contains(string(data), "SECRET-KEY-MATERIAL") {
 		t.Fatalf("root symlink to a denied file returned its bytes: %q", data)
+	}
+	// UTF-16 text hides a banner from the spillage check, so it is refused.
+	os.Remove(filepath.Join(e.Jail.Root, "GOVCODE.md"))
+	if err := os.WriteFile(filepath.Join(e.Jail.Root, "GOVCODE.md"), []byte("T\x00O\x00P\x00 \x00S\x00E\x00C\x00R\x00E\x00T\x00"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := e.ReadForModel("GOVCODE.md"); err == nil || data != nil {
+		t.Fatalf("binary conventions file was loaded: %q, %v", data, err)
 	}
 
 	// An ask rule with nobody to ask is a denial, not a silent allow.
