@@ -42,15 +42,20 @@ func ScanDiff(diff string, allow []*regexp.Regexp) []Finding {
 	var out []Finding
 	file := ""
 	newLine := 0
+	inHunk := false // header lines ("+++ b/x") come only before a file's first hunk
 	for _, l := range strings.Split(diff, "\n") {
 		switch {
-		case strings.HasPrefix(l, "+++ "):
-			file = strings.TrimPrefix(strings.TrimPrefix(l, "+++ "), "b/")
+		case strings.HasPrefix(l, "diff --git"):
+			inHunk = false
 			continue
 		case strings.HasPrefix(l, "@@"):
 			newLine = hunkStart(l)
+			inHunk = true
 			continue
-		case strings.HasPrefix(l, "---"), strings.HasPrefix(l, "diff --git"), strings.HasPrefix(l, "index "):
+		case !inHunk:
+			if strings.HasPrefix(l, "+++ ") {
+				file = strings.TrimPrefix(strings.TrimPrefix(l, "+++ "), "b/")
+			}
 			continue
 		case strings.HasPrefix(l, "-"):
 			continue

@@ -1,14 +1,17 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/sandy-t-shelvan/govcode/internal/llm"
@@ -78,6 +81,29 @@ func (e *Env) rules() *permissions.Rules {
 		e.Perms, _ = permissions.Parse(permissions.FromAllowlist(e.Allowlist), nil, nil)
 	}
 	return e.Perms
+}
+
+// authorizePath applies tool's rules to the path the caller named and, when
+// that path is a symlink, to the file that will actually be opened. Checking
+// only the link name would let an allowed path such as src/alias.h read a
+// file the policy denies, because the open follows the link. Checking only
+// the target would let a denied path through when the link's target is
+// allowed. Both must pass. opened is the absolute path Resolve returned.
+func (e *Env) authorizePath(tool, requested, opened string) error {
+	lexAbs, err := e.Jail.cleanAbs(requested)
+	if err != nil {
+		return err
+	}
+	lex := e.Jail.Rel(lexAbs)
+	if err := e.authorize(tool, lex); err != nil {
+		return err
+	}
+	if real := e.Jail.Rel(opened); real != lex {
+		if err := e.authorize(tool, real); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // authorize applies the permission rules to one action. It is called by
@@ -172,7 +198,8 @@ const MemoryFile = "GOVCODE.md"
 
 // memoryFor returns the GOVCODE.md files between the repo root (exclusive,
 // it is loaded into the task prompt) and dir that have not been loaded
-// yet, within the byte budget.
+// yet, within the byte budget. Each file is read through ReadForModel, so
+// a denied path or a symlink out of the repository is left out.
 func (e *Env) memoryFor(relDir string) string {
 	if e.MemoryLoaded == nil {
 		e.MemoryLoaded = map[string]bool{}
@@ -187,7 +214,7 @@ func (e *Env) memoryFor(relDir string) string {
 			continue
 		}
 		e.MemoryLoaded[d] = true
-		data, err := os.ReadFile(filepath.Join(e.Jail.Root, d, MemoryFile))
+		data, err := e.ReadForModel(d + "/" + MemoryFile)
 		if err != nil || len(data) == 0 {
 			continue
 		}
@@ -206,6 +233,65 @@ func (e *Env) memoryFor(relDir string) string {
 		fmt.Fprintf(&b, "[Conventions from %s/%s]\n%s\n[end of conventions]\n\n", d, MemoryFile, strings.TrimSpace(string(data)))
 	}
 	return b.String()
+}
+
+// ReadForModel reads a repository file whose bytes will be shown to the
+// model. A missing file is (nil, nil). Jail.Resolve follows symlinks,
+// including in ancestors, and refuses a target outside the repository or
+// under .git or .govcode. read_file rules apply to the requested name and
+// to the target (authorizePath), so a conventions file cannot be a back
+// door into a file the model is not allowed to read. The file is opened
+// with O_NOFOLLOW, so a link swapped in after the check is not followed.
+func (e *Env) ReadForModel(rel string) ([]byte, error) {
+	real, err := e.Jail.Resolve(rel)
+	if err != nil {
+		e.refuseMemory(rel, err)
+		return nil, err
+	}
+	st, err := os.Lstat(real)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		e.refuseMemory(rel, err)
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, nil
+	}
+	if err := e.authorizePath("read_file", rel, real); err != nil {
+		e.refuseMemory(rel, err)
+		return nil, err
+	}
+	data, err := readNoFollow(real)
+	if err != nil {
+		e.refuseMemory(rel, err)
+		return nil, err
+	}
+	// UTF-16 or other binary bytes cannot be read by the spillage check, so
+	// they are not put into the prompt. The whole file is checked: a NUL
+	// only past git's 8000-byte window would still hide a banner.
+	if bytes.IndexByte(data, 0) >= 0 {
+		err = fmt.Errorf("%s is a binary file", rel)
+		e.refuseMemory(rel, err)
+		return nil, err
+	}
+	return data, nil
+}
+
+func (e *Env) refuseMemory(rel string, err error) {
+	e.emit("memory_refused", map[string]any{"path": rel, "error": err.Error()})
+}
+
+// readNoFollow opens path and fails if it is a symlink. The caller has
+// already resolved any link it intends to read.
+func readNoFollow(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }
 
 func (e *Env) emit(kind string, data any) {

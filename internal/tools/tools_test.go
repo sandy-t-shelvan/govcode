@@ -39,8 +39,14 @@ func call(t *testing.T, s *Set, name string, args map[string]any) (string, error
 func TestJail(t *testing.T) {
 	e := repo(t, map[string]string{"a.c": "x"})
 	outside := t.TempDir()
-	os.Symlink(outside, filepath.Join(e.Jail.Root, "escape"))
-	for _, bad := range []string{"../x", "/etc/passwd", ".git/config", "src/../../x", "escape/secret", ".govcode/policy.json", "sub/.git/hooks/pre-commit"} {
+	for link, target := range map[string]string{"escape": outside, "gitlink": ".git/config", "gitdir": ".git", "alias.c": "a.c"} {
+		// A missing link would be a non-existent path, which Resolve allows,
+		// and the failure would read like a jail bypass.
+		if err := os.Symlink(target, filepath.Join(e.Jail.Root, link)); err != nil {
+			t.Skipf("symlinks unavailable: %v", err)
+		}
+	}
+	for _, bad := range []string{"../x", "/etc/passwd", ".git/config", "src/../../x", "escape/secret", ".govcode/policy.json", "sub/.git/hooks/pre-commit", "gitlink", "gitdir", "alias.c/../../.git/HEAD"} {
 		if _, err := e.Jail.Resolve(bad); err == nil {
 			t.Errorf("Resolve(%q) allowed", bad)
 		}
@@ -49,6 +55,13 @@ func TestJail(t *testing.T) {
 		if _, err := e.Jail.Resolve(ok); err != nil {
 			t.Errorf("Resolve(%q): %v", ok, err)
 		}
+	}
+	got, err := e.Jail.Resolve("alias.c")
+	if err != nil {
+		t.Fatalf("Resolve(alias.c): %v", err)
+	}
+	if got != filepath.Join(e.Jail.Root, "a.c") {
+		t.Fatalf("Resolve(alias.c) = %s, want the target a.c", got)
 	}
 }
 
@@ -237,5 +250,26 @@ func TestTimeoutKillsProcessGroup(t *testing.T) {
 	r := e.Runner.Run(context.Background(), "sleep 30 & sleep 30; wait", time.Second)
 	if !r.TimedOut || time.Since(start) > 10*time.Second {
 		t.Fatalf("timeout not enforced: %+v after %s", r, time.Since(start))
+	}
+}
+
+// UTF-16 text hides a banner from the spillage check. read_file refuses a
+// NUL anywhere in the file, also past git's 8000-byte window (GOV-65).
+func TestReadFileRefusesNULAnywhere(t *testing.T) {
+	wide := "T\x00O\x00P\x00 \x00S\x00E\x00C\x00R\x00E\x00T\x00/\x00/\x00S\x00I\x00\n\x00"
+	e := repo(t, map[string]string{
+		"early.txt": wide,
+		"late.txt":  strings.Repeat("int x;\n", 1200) + wide,
+		"plain.txt": "int x;\n",
+	})
+	s := NewSet(e)
+	for _, f := range []string{"early.txt", "late.txt"} {
+		out, err := call(t, s, "read_file", map[string]any{"path": f})
+		if err == nil || !strings.Contains(err.Error(), "binary file") || strings.Contains(out, "S\x00E\x00C") {
+			t.Fatalf("read_file %s: err %v, %d bytes returned", f, err, len(out))
+		}
+	}
+	if _, err := call(t, s, "read_file", map[string]any{"path": "plain.txt"}); err != nil {
+		t.Fatal(err)
 	}
 }

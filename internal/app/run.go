@@ -222,7 +222,7 @@ func (a *App) execute(ctx context.Context, o RunOptions, st *runstate.State, bac
 	}
 	var memory string
 	if history == nil {
-		memory = a.loadMemory(wt, env, sess)
+		memory = a.loadMemory(env, sess)
 	} else {
 		restoreEnv(st, env)
 	}
@@ -362,14 +362,29 @@ func (a *App) execute(ctx context.Context, o RunOptions, st *runstate.State, bac
 	if err != nil {
 		return nil, err
 	}
+	// The stored diff is what the reviewer signs. The scans read a text
+	// diff: git otherwise collapses a NUL or a binary attribute to
+	// "Binary files differ", and the commit still contains the bytes.
+	scanDiff, err := a.Repo.DiffText(base, head)
+	if err != nil {
+		return nil, err
+	}
+	bins, err := a.Repo.BinaryPaths(base, head)
+	if err != nil {
+		return nil, err
+	}
 	var blocked []string
+	for _, f := range bins {
+		blocked = append(blocked, "binary content cannot be scanned for markings or secrets: "+f)
+		sess.Record("binary_blocked", map[string]any{"proposal": id, "file": f})
+	}
 	if maxLevel != marking.Unknown {
-		if fs := marking.Above(addedLines(diff), maxLevel); len(fs) > 0 {
+		if fs := marking.Above(addedLines(scanDiff), maxLevel); len(fs) > 0 {
 			blocked = append(blocked, fmt.Sprintf("spillage: %d added line(s) marked %s, above repository level %s", len(fs), marking.Highest(fs), maxLevel))
 			sess.Record("spillage_blocked", map[string]any{"proposal": id, "where": "proposal diff", "lines": len(fs), "level": marking.Highest(fs).String()})
 		}
 	}
-	for _, f := range secrets.ScanDiff(diff, p.SecretAllow()) {
+	for _, f := range secrets.ScanDiff(scanDiff, p.SecretAllow()) {
 		blocked = append(blocked, fmt.Sprintf("secret: %s at %s:%d", f.Kind, f.File, f.Line))
 		sess.Record("secret_found", map[string]any{"proposal": id, "file": f.File, "line": f.Line, "kind": f.Kind})
 	}
@@ -427,14 +442,16 @@ func (a *App) execute(ctx context.Context, o RunOptions, st *runstate.State, bac
 
 // loadMemory reads the site instructions (root-owned, from policy) and
 // the repository's root GOVCODE.md, records their hashes, and marks the
-// root as loaded so read_file only adds subdirectory files.
-func (a *App) loadMemory(wt string, env *tools.Env, sess interface {
+// root as loaded so read_file only adds subdirectory files. The repository
+// file goes through ReadForModel, so a symlink or a read_file denial cannot
+// put a protected file into the task prompt. Site instructions are an
+// administrator path outside the repository and are not jail-checked.
+func (a *App) loadMemory(env *tools.Env, sess interface {
 	Record(string, any) error
 }) string {
 	var b strings.Builder
-	add := func(label, path string) {
-		data, err := os.ReadFile(path)
-		if err != nil || len(data) == 0 {
+	addBytes := func(label string, data []byte) {
+		if len(data) == 0 {
 			return
 		}
 		if len(data) > env.MemoryBudget {
@@ -449,19 +466,31 @@ func (a *App) loadMemory(wt string, env *tools.Env, sess interface {
 		fmt.Fprintf(&b, "[%s]\n%s\n\n", label, strings.TrimSpace(string(data)))
 	}
 	if a.Policy.SiteInstructions != "" {
-		add("site instructions", a.Policy.SiteInstructions)
+		if data, err := os.ReadFile(a.Policy.SiteInstructions); err == nil {
+			addBytes("site instructions", data)
+		}
 	}
-	add(tools.MemoryFile, filepath.Join(wt, tools.MemoryFile))
+	if data, err := env.ReadForModel(tools.MemoryFile); err == nil {
+		addBytes(tools.MemoryFile, data)
+	}
 	env.MemoryLoaded = map[string]bool{".": true}
 	return b.String()
 }
 
 // addedLines returns only the "+" lines of a unified diff, so the guard
-// judges what the proposal introduces, not what it removes.
+// judges what the proposal introduces, not what it removes. "+++ " is a
+// file header only before a file's first hunk: inside a hunk it is an
+// added line that starts with "++ ".
 func addedLines(diff string) string {
 	var b strings.Builder
+	inHunk := false
 	for _, l := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++ ") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			inHunk = false
+		case strings.HasPrefix(l, "@@"):
+			inHunk = true
+		case inHunk && strings.HasPrefix(l, "+"):
 			b.WriteString(l[1:])
 			b.WriteByte('\n')
 		}

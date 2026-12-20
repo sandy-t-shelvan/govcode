@@ -28,7 +28,10 @@ func ExtractToolCalls(content string, tools []ToolSpec) ([]ToolCall, string) {
 	for _, t := range tools {
 		known[t.Name] = t
 	}
-	if calls, rest := parseQwenXML(content, known); len(calls) > 0 {
+	// A Qwen reply that contains <function= is handled here even when it
+	// yields no call. Falling through would execute a call that was written
+	// inside an argument after a tag closed the real one early.
+	if calls, rest, ok := parseQwenXML(content, known); ok {
 		return number(calls), rest
 	}
 	if calls, rest := parseHermes(content, known); len(calls) > 0 {
@@ -54,69 +57,103 @@ func number(calls []ToolCall) []ToolCall {
 }
 
 var (
-	reQwenFunc      = regexp.MustCompile(`(?s)<function=([A-Za-z0-9_\-]+)>(.*?)</function>`)
-	reQwenParam     = regexp.MustCompile(`(?s)<parameter=([A-Za-z0-9_\-]+)>(.*?)</parameter>`)
-	reToolCallBlock = regexp.MustCompile(`(?s)<tool_call>(.*?)</tool_call>`)
+	reQwenFunc = regexp.MustCompile(`(?s)<function=([A-Za-z0-9_\-]+)>(.*?)</function>`)
+	reToolCall = regexp.MustCompile(`(?s)<tool_call>(.*?)(?:</tool_call>|$)`)
 )
 
-// parseQwenXML reads Qwen3-Coder calls. Each call is one <tool_call> block
-// containing one <function>. A block that closes early (because an argument
-// contains </function> or </tool_call>) is not a call: the text that follows
-// would otherwise be executed as a different tool. The whole reply is left
-// unparsed in that case, so nothing inside the argument runs.
-func parseQwenXML(s string, known map[string]ToolSpec) ([]ToolCall, string) {
+// parseQwenXML reads Qwen3-Coder calls. ok is false when s is not this
+// format. A function whose body is not a list of unique parameters (a
+// </parameter> or <parameter= inside a value, which this format cannot
+// escape) is not a call: the text that follows would otherwise be applied
+// as a different path or a different tool. ok is still true in that case so
+// the caller does not parse the argument again with another format.
+func parseQwenXML(s string, known map[string]ToolSpec) (calls []ToolCall, rest string, ok bool) {
 	if !strings.Contains(s, "<function=") {
-		return nil, s
+		return nil, s, false
 	}
-	locs := reToolCallBlock.FindAllStringSubmatchIndex(s, -1)
-	if len(locs) == 0 {
-		return nil, s
+	matches := reQwenFunc.FindAllStringSubmatch(s, -1)
+	if len(matches) == 0 {
+		return nil, s, false
 	}
-	var calls []ToolCall
-	for _, loc := range locs {
-		body := s[loc[2]:loc[3]]
-		funcs := reQwenFunc.FindAllStringSubmatchIndex(body, -1)
-		if len(funcs) != 1 {
-			return nil, s
+	for _, m := range matches {
+		args, good := qwenParameters(m[2], known[m[1]])
+		if !good {
+			return nil, s, true
 		}
-		f := funcs[0]
-		if xmlMarkup(body[:f[0]] + body[f[1]:]) {
-			return nil, s
-		}
-		m := reQwenFunc.FindStringSubmatch(body)
-		if m == nil {
-			return nil, s
-		}
-		calls = append(calls, qwenCall(m[1], m[2], known))
+		b, _ := json.Marshal(args)
+		calls = append(calls, ToolCall{Name: m[1], Args: b, Source: SourceQwenXML})
 	}
-	rest := s
-	for i := len(locs) - 1; i >= 0; i-- {
-		rest = rest[:locs[i][0]] + rest[locs[i][1]:]
-	}
-	rest = strings.TrimSpace(rest)
-	if xmlMarkup(rest) || strings.Contains(rest, "<function=") {
-		return nil, s
-	}
-	return calls, rest
+	rest = reToolCall.ReplaceAllString(s, "")
+	rest = reQwenFunc.ReplaceAllString(rest, "")
+	return calls, strings.TrimSpace(rest), true
 }
 
-func qwenCall(name, body string, known map[string]ToolSpec) ToolCall {
+// qwenParameters reads one <function> body. The body must be only
+// <parameter=name>value</parameter> elements, separated by whitespace, with
+// each name used once. A value is the raw text up to the next </parameter>;
+// this format has no escape, so a tag inside the value is the same byte
+// sequence as the end of the parameter. That call is refused.
+func qwenParameters(body string, spec ToolSpec) (map[string]any, bool) {
 	args := map[string]any{}
-	spec := known[name]
-	for _, p := range reQwenParam.FindAllStringSubmatch(body, -1) {
-		args[p[1]] = coerceXMLValue(trimOneNewline(p[2]), spec.Properties[p[1]].Type)
+	s := body
+	// Qwen3-Coder puts every tag on its own line. Once a call does, a tag
+	// glued to text is markup written inside a value: it could set a
+	// parameter the call had not set yet (overwrite=true).
+	framed := false
+	for {
+		t := strings.TrimLeft(s, " \t\r\n")
+		if t == "" {
+			return args, true
+		}
+		if framed && !strings.Contains(s[:len(s)-len(t)], "\n") {
+			return nil, false
+		}
+		s = t
+		const open = "<parameter="
+		if !strings.HasPrefix(s, open) {
+			return nil, false
+		}
+		name, after, found := strings.Cut(s[len(open):], ">")
+		if !found || !qwenName(name) {
+			return nil, false
+		}
+		if _, dup := args[name]; dup {
+			return nil, false
+		}
+		val, rest, found := strings.Cut(after, "</parameter>")
+		if !found || strings.Contains(val, "<parameter=") {
+			return nil, false
+		}
+		if len(args) == 0 {
+			framed = strings.HasPrefix(val, "\n")
+		}
+		if framed && (!strings.HasPrefix(val, "\n") || !strings.HasSuffix(val, "\n")) {
+			return nil, false
+		}
+		// A name the schema lacks can be a </parameter><parameter=x> written
+		// inside the value. ValidateArgs would drop it silently and apply the
+		// value cut short, so the call is refused. Unknown tools never run.
+		p, inSchema := spec.Properties[name]
+		if spec.Name != "" && !inSchema {
+			return nil, false
+		}
+		args[name] = coerceXMLValue(trimOneNewline(val), p.Type)
+		s = rest
 	}
-	b, _ := json.Marshal(args)
-	return ToolCall{Name: name, Args: b, Source: SourceQwenXML}
 }
 
-func xmlMarkup(s string) bool {
-	for _, t := range []string{"<tool_call>", "</tool_call>", "<function=", "</function>", "<parameter=", "</parameter>"} {
-		if strings.Contains(s, t) {
-			return true
+func qwenName(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		switch {
+		case c >= 'A' && c <= 'Z', c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_', c == '-':
+		default:
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 // Qwen3-Coder emits a newline after <parameter=x> and before </parameter>;
@@ -250,39 +287,31 @@ func scanJSONValue(s string) (raw string, n int, ok bool) {
 	return "", 0, false
 }
 
-// One v11 call per [TOOL_CALLS] segment: name, then [ARGS], then a JSON object.
+// v11 call head: name, then optional [ARGS]. The JSON object is not part of
+// this match; it is scanned separately so a "}" or "[TOOL_CALLS]" inside a
+// string does not end the object or start another call.
 // [ARGS] is optional: Ollama strips it as a control token but can leave
 // [TOOL_CALLS] in the text (captured from Devstral-Small-2507 on Ollama
 // v0.40.16, GOV-10). Without [ARGS] the name must be a known tool.
-// Splitting on the marker first keeps one call's match from running into
-// the next, so back-to-back calls are all returned.
-var reMistralV11Seg = regexp.MustCompile(`(?s)^\s*([A-Za-z0-9_\-]+)\s*(\[ARGS\])?\s*(\{.*\})\s*(?:</s>)?\s*$`)
+var reMistralV11Head = regexp.MustCompile(`^\s*([A-Za-z0-9_\-]+)\s*(\[ARGS\])?\s*`)
 
 func parseMistral(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	idx := strings.Index(s, "[TOOL_CALLS]")
 	if idx < 0 {
 		return nil, s
 	}
-	// Newer tokenizer format: [TOOL_CALLS]name[ARGS]{...}[TOOL_CALLS]...
-	var v11 []ToolCall
-	for _, seg := range strings.Split(s[idx+len("[TOOL_CALLS]"):], "[TOOL_CALLS]") {
-		m := reMistralV11Seg.FindStringSubmatch(seg)
-		if m == nil {
-			continue
-		}
-		if _, ok := known[m[1]]; m[2] == "" && !ok {
-			continue
-		}
-		v11 = append(v11, ToolCall{Name: m[1], Args: normalizeArgs(json.RawMessage(m[3])), Source: SourceMistral})
-	}
-	if len(v11) > 0 {
-		return v11, strings.TrimSpace(s[:idx])
-	}
-	payload := RepairJSON(strings.TrimSpace(s[idx+len("[TOOL_CALLS]"):]))
+	payload := strings.TrimSpace(s[idx+len("[TOOL_CALLS]"):])
+	// Older format first: [TOOL_CALLS][{"name":...}] or {"name":...}. A v11
+	// scan of it would read a marker inside its strings as a new call.
+	fixed := RepairJSON(payload)
 	var arr []nameArgs
-	if err := json.Unmarshal([]byte(payload), &arr); err != nil {
+	if err := json.Unmarshal([]byte(fixed), &arr); err != nil {
 		var one nameArgs
-		if json.Unmarshal([]byte(payload), &one) != nil || one.Name == "" {
+		if json.Unmarshal([]byte(fixed), &one) != nil || one.Name == "" {
+			// Newer tokenizer format: name[ARGS]{...}[TOOL_CALLS]...
+			if v11 := parseMistralV11(payload, known); len(v11) > 0 {
+				return v11, strings.TrimSpace(s[:idx])
+			}
 			return nil, s
 		}
 		arr = []nameArgs{one}
@@ -294,6 +323,92 @@ func parseMistral(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 		}
 	}
 	return calls, strings.TrimSpace(s[:idx])
+}
+
+// parseMistralV11 reads back-to-back [TOOL_CALLS]name[ARGS]{...} calls
+// from the start of s. A marker counts only right after a complete call
+// object; a marker or brace inside a JSON string is argument text. The scan
+// stops at the first text that is not a call and never searches ahead for
+// a marker, which may be inside a string. Splitting on the marker before
+// parsing the JSON used to drop an edit of a file that mentions the marker
+// and let a truncated edit run the command written inside its arguments.
+func parseMistralV11(s string, known map[string]ToolSpec) []ToolCall {
+	const marker = "[TOOL_CALLS]"
+	var calls []ToolCall
+	for i := 0; i < len(s); {
+		// The head must start at i; a match further on may be argument text.
+		m := reMistralV11Head.FindStringSubmatchIndex(s[i:])
+		if m == nil || m[0] != 0 {
+			break
+		}
+		objStart := i + m[1]
+		if objStart >= len(s) || s[objStart] != '{' {
+			break
+		}
+		rel, ok := jsonObjectEnd(s[objStart:])
+		if !ok {
+			break
+		}
+		objEnd := objStart + rel
+		j := skipSpace(s, objEnd)
+		if strings.HasPrefix(s[j:], "</s>") {
+			j = skipSpace(s, j+len("</s>"))
+		}
+		if j < len(s) && !strings.HasPrefix(s[j:], marker) {
+			break
+		}
+		name := s[i+m[2] : i+m[3]]
+		if _, knownName := known[name]; m[4] >= 0 || knownName {
+			calls = append(calls, ToolCall{Name: name, Args: normalizeArgs(json.RawMessage(s[objStart:objEnd])), Source: SourceMistral})
+		}
+		i = j + len(marker)
+	}
+	return calls
+}
+
+// jsonObjectEnd returns the length of the object at the start of s.
+// Braces inside strings do not count, and an unclosed object is not an object.
+func jsonObjectEnd(s string) (int, bool) {
+	if s == "" || s[0] != '{' {
+		return 0, false
+	}
+	depth := 0
+	inStr, esc := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			switch c {
+			case '\\':
+				esc = true
+			case '"':
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func skipSpace(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t') {
+		i++
+	}
+	return i
 }
 
 const graniteMarker = "<|tool_call|>"
@@ -322,11 +437,43 @@ func parseGranite(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	return calls, before
 }
 
-var reFence = regexp.MustCompile("(?s)```(?:json|JSON)?\\s*\n(.*?)```")
+var reFenceOpen = regexp.MustCompile("(?s)```(?:json|JSON)?\\s*\n")
+
+// fenceCloser is the next ``` that is outside a JSON string. A fence inside
+// a string is argument text. The scan is not a full JSON parser: a quote in
+// an unclosed string can make it stop at a later fence, and the caller must
+// not repair a body that still contains ```.
+func fenceCloser(s string) int {
+	inStr, esc := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			if c == '\\' {
+				esc = true
+				continue
+			}
+			if c == '"' {
+				inStr = false
+			}
+			continue
+		}
+		if c == '"' {
+			inStr = true
+			continue
+		}
+		if i+3 <= len(s) && s[i:i+3] == "```" {
+			return i
+		}
+	}
+	return -1
+}
 
 func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	var calls []ToolCall
-	rest := s
 	try := func(raw string) bool {
 		fixed := RepairJSON(raw)
 		// A list of calls (Granite and others write one when they fall back
@@ -356,10 +503,65 @@ func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 		calls = append(calls, na.toCall(SourceJSON))
 		return true
 	}
-	for _, m := range reFence.FindAllStringSubmatch(s, -1) {
-		if try(m[1]) {
-			rest = strings.Replace(rest, m[0], "", 1)
+	// A fence ends a block only after one JSON value. ``` inside a string
+	// stays part of that value. Repairing up to the first fence would turn
+	// an edit of a markdown sample into a write of only the text before the
+	// sample. A body that still contains a fence is not repaired into a call.
+	type span struct{ start, end int }
+	var cut []span
+	for i := 0; i < len(s); {
+		loc := reFenceOpen.FindStringIndex(s[i:])
+		if loc == nil {
+			break
 		}
+		opener := i + loc[0]
+		bodyAt := i + loc[1]
+		dec := json.NewDecoder(strings.NewReader(s[bodyAt:]))
+		var raw json.RawMessage
+		if err := dec.Decode(&raw); err == nil {
+			after := bodyAt + int(dec.InputOffset())
+			tail := s[after:]
+			trimmed := strings.TrimLeft(tail, " \t\r\n")
+			if strings.HasPrefix(trimmed, "```") {
+				end := after + (len(tail) - len(trimmed)) + 3
+				if try(string(raw)) {
+					cut = append(cut, span{opener, end})
+				}
+				i = end
+				continue
+			}
+			if rel := strings.Index(s[after:], "```"); rel >= 0 {
+				i = after + rel + 3
+				continue
+			}
+			break
+		}
+		// Only a body that starts as JSON is scanned for strings: a quote in a
+		// code or prose fence is not one and would swallow the fences after it.
+		rel := strings.Index(s[bodyAt:], "```")
+		if b := strings.TrimLeft(s[bodyAt:], " \t\r\n"); strings.HasPrefix(b, "{") || strings.HasPrefix(b, "[") {
+			rel = fenceCloser(s[bodyAt:])
+		}
+		if rel < 0 {
+			tail := s[bodyAt:]
+			if !strings.Contains(tail, "```") && try(tail) {
+				cut = append(cut, span{opener, len(s)})
+			}
+			break
+		}
+		body := s[bodyAt : bodyAt+rel]
+		end := bodyAt + rel + 3
+		if !strings.Contains(body, "```") && try(body) {
+			cut = append(cut, span{opener, end})
+		}
+		if end <= i {
+			break
+		}
+		i = end
+	}
+	rest := s
+	for n := len(cut) - 1; n >= 0; n-- {
+		rest = rest[:cut[n].start] + rest[cut[n].end:]
 	}
 	if len(calls) == 0 {
 		t := strings.TrimSpace(s)
