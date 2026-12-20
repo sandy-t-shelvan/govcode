@@ -264,7 +264,9 @@ func (t *readFile) Run(_ context.Context, a map[string]any) (string, error) {
 	if t.e.spill("read_file "+t.e.Jail.Rel(abs), string(data)) {
 		return withheld("file "+t.e.Jail.Rel(abs), t.e), nil
 	}
-	if bytes.IndexByte(data[:min(len(data), 8000)], 0) >= 0 {
+	// The whole file, not git's 8000-byte window: UTF-16 text after that
+	// window would hide a banner from the spillage check above (GOV-65).
+	if bytes.IndexByte(data, 0) >= 0 {
 		return "", fmt.Errorf("%s is a binary file", str(a, "path"))
 	}
 	lines := strings.SplitAfter(string(data), "\n")

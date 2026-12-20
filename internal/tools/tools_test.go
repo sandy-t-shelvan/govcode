@@ -252,3 +252,24 @@ func TestTimeoutKillsProcessGroup(t *testing.T) {
 		t.Fatalf("timeout not enforced: %+v after %s", r, time.Since(start))
 	}
 }
+
+// UTF-16 text hides a banner from the spillage check. read_file refuses a
+// NUL anywhere in the file, also past git's 8000-byte window (GOV-65).
+func TestReadFileRefusesNULAnywhere(t *testing.T) {
+	wide := "T\x00O\x00P\x00 \x00S\x00E\x00C\x00R\x00E\x00T\x00/\x00/\x00S\x00I\x00\n\x00"
+	e := repo(t, map[string]string{
+		"early.txt": wide,
+		"late.txt":  strings.Repeat("int x;\n", 1200) + wide,
+		"plain.txt": "int x;\n",
+	})
+	s := NewSet(e)
+	for _, f := range []string{"early.txt", "late.txt"} {
+		out, err := call(t, s, "read_file", map[string]any{"path": f})
+		if err == nil || !strings.Contains(err.Error(), "binary file") || strings.Contains(out, "S\x00E\x00C") {
+			t.Fatalf("read_file %s: err %v, %d bytes returned", f, err, len(out))
+		}
+	}
+	if _, err := call(t, s, "read_file", map[string]any{"path": "plain.txt"}); err != nil {
+		t.Fatal(err)
+	}
+}

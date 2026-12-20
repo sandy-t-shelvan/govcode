@@ -44,7 +44,8 @@ func TestDiffTextAndBinaryPaths(t *testing.T) {
 	for _, c := range utf16.Encode([]rune("TOP SECRET//SI\n")) {
 		u16 = append(u16, byte(c), byte(c>>8))
 	}
-	head := commitFiles(t, dir, map[string]string{"conv.c": "TOP SECRET//SI\n", "attr.c": "SECRET//NOFORN\n", "wide.c": string(u16)})
+	late := strings.Repeat("int x;\n", 1200) + string(u16) // NUL only past git's 8000-byte window
+	head := commitFiles(t, dir, map[string]string{"conv.c": "TOP SECRET//SI\n", "attr.c": "SECRET//NOFORN\n", "wide.c": string(u16), "late.c": late})
 	r := &Repo{Root: dir}
 	text, err := r.DiffText(base, head)
 	if err != nil {
@@ -57,7 +58,7 @@ func TestDiffTextAndBinaryPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(bins) != 1 || bins[0] != "wide.c" {
-		t.Fatalf("BinaryPaths = %q, want [wide.c]", bins)
+	if len(bins) != 2 || bins[0] != "late.c" || bins[1] != "wide.c" {
+		t.Fatalf("BinaryPaths = %q, want [late.c wide.c]", bins)
 	}
 }
