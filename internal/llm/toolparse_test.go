@@ -165,6 +165,12 @@ func TestJSONFenceInsideArguments(t *testing.T) {
 	if calls, _ := ExtractToolCalls(prose, tools); len(calls) != 1 || args(t, calls[0])["path"] != "a.c" {
 		t.Fatalf("prose fence then call: %+v", calls)
 	}
+	// A quote in a code fence is not a JSON string. Scanning it as one used
+	// to swallow the call fence that follows.
+	quote := "Fix:\n```\nif (c == '\"') return;\n```\n```json\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.c\"}}\n```"
+	if calls, rest := ExtractToolCalls(quote, tools); len(calls) != 1 || args(t, calls[0])["path"] != "a.c" || rest != "Fix:\n```\nif (c == '\"') return;\n```" {
+		t.Fatalf("code fence with a quote, then call: %+v rest=%q", calls, rest)
+	}
 }
 
 func TestPlainTextNoCalls(t *testing.T) {

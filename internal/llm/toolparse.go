@@ -309,7 +309,12 @@ func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 			}
 			break
 		}
-		rel := fenceCloser(s[bodyAt:])
+		// Only a body that starts as JSON is scanned for strings: a quote in a
+		// code or prose fence is not one and would swallow the fences after it.
+		rel := strings.Index(s[bodyAt:], "```")
+		if b := strings.TrimLeft(s[bodyAt:], " \t\r\n"); strings.HasPrefix(b, "{") || strings.HasPrefix(b, "[") {
+			rel = fenceCloser(s[bodyAt:])
+		}
 		if rel < 0 {
 			tail := s[bodyAt:]
 			if !strings.Contains(tail, "```") && try(tail) {
