@@ -675,19 +675,35 @@ func cmdModel(ctx context.Context, args []string) error {
 		var keys multi
 		fs.Var(&keys, "key", "trusted model-signing public key (repeatable)")
 		upstream := fs.Bool("upstream", false, "also require the first-party upstream files in weights/<model-id>/ (vLLM serves them)")
+		launchJSON := fs.Bool("launch-json", false, "emit verified launch settings (requires -key and -model)")
 		fs.Parse(args[1:])
+		var log io.Writer = os.Stdout
+		if *launchJSON {
+			if len(keys) == 0 || *id == "" || fs.NArg() != 0 {
+				return errors.New("-launch-json requires -key and -model and accepts no positional arguments")
+			}
+			bundle, trustedPaths, err := modelLaunchPaths(*dir, keys)
+			if err != nil {
+				return err
+			}
+			*dir, keys = bundle, trustedPaths
+			log = os.Stderr
+		}
 		lockPath := filepath.Join(*dir, "models.lock.json")
 		var l *modelpin.Lock
 		if len(keys) > 0 {
 			trusted, err := loadPubs(keys)
 			if err != nil {
+				if *launchJSON {
+					return fmt.Errorf("trusted model key: %w", err)
+				}
 				return err
 			}
 			lk, kid, err := modelpin.LoadVerified(lockPath, trusted)
 			if err != nil {
 				return err
 			}
-			fmt.Println("lock signature OK, key", kid)
+			fmt.Fprintln(log, "lock signature OK, key", kid)
 			l = lk
 		} else {
 			fmt.Fprintln(os.Stderr, "warning: no -key given; checking hashes only, not the lock signature")
@@ -701,23 +717,26 @@ func cmdModel(ctx context.Context, args []string) error {
 			return err
 		}
 		probs := m.CheckFormats()
-		hashing := func(p string) { fmt.Println("hashing", p) }
+		hashing := func(p string) { fmt.Fprintln(log, "hashing", p) }
 		probs = append(probs, modelpin.VerifyArtifacts(m, *dir, hashing)...)
 		probs = append(probs, modelpin.VerifyUpstream(m, *dir, *upstream, hashing)...)
 		if s := m.StagingScan; s == nil {
-			fmt.Println("  WARN no staging malware scan recorded in the lock")
+			fmt.Fprintln(log, "  WARN no staging malware scan recorded in the lock")
 		} else if s.Result != "clean" {
 			probs = append(probs, modelpin.Problem{Path: m.ID, Msg: fmt.Sprintf("staging scan by %s %s: %s", s.Scanner, s.Version, s.Result)})
 		} else {
-			fmt.Printf("staging scan clean (%s %s, signatures %s, %s)\n", s.Scanner, s.Version, s.Signatures, s.ScannedAt)
+			fmt.Fprintf(log, "staging scan clean (%s %s, signatures %s, %s)\n", s.Scanner, s.Version, s.Signatures, s.ScannedAt)
 		}
 		for _, p := range probs {
-			fmt.Println("  FAIL", p.Path, p.Msg)
+			fmt.Fprintln(log, "  FAIL", p.Path, p.Msg)
 		}
 		if len(probs) > 0 {
 			return fmt.Errorf("%d artifact(s) failed verification", len(probs))
 		}
-		fmt.Printf("%s: all artifacts match the lock\n", m.ID)
+		if *launchJSON {
+			return writeModelLaunch(os.Stdout, *dir, m, *upstream)
+		}
+		fmt.Fprintf(log, "%s: all artifacts match the lock\n", m.ID)
 		return nil
 	case "sniff":
 		// Used by stage-models.sh: refuse any file that is not GGUF or
