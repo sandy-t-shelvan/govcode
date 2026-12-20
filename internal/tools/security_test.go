@@ -417,6 +417,107 @@ func TestReadRulesCoverEveryContentTool(t *testing.T) {
 	}
 }
 
+// create_file(overwrite=true) replaces an existing file. That is an edit, so
+// a read_file or edit_file denial must refuse it and leave the bytes in place.
+// A new file, and an overwrite of a path those rules allow, still succeed.
+func TestCreateOverwriteHonorsEditAndReadRules(t *testing.T) {
+	const secret = "int secret_fn(void) { return 4242; }\n"
+	const pem = "-----BEGIN CERT-----\n4242\n-----END CERT-----\n"
+
+	unchanged := func(t *testing.T, root, rel, want string) {
+		t.Helper()
+		got, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(got) != want {
+			t.Fatalf("%s changed:\n%s", rel, got)
+		}
+	}
+
+	t.Run("read deny", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/creds.h": secret, "src/ok.c": "int ok;\n"})
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"read_file(keys/**)"})
+		_, err := call(t, NewSet(e), "create_file", map[string]any{"path": "keys/creds.h", "content": "int secret = 0;\n", "overwrite": true})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("overwrite of a read-denied file: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "keys/creds.h", secret)
+	})
+
+	t.Run("edit deny", func(t *testing.T) {
+		e := repo(t, map[string]string{"certs/server.pem": pem, "src/ok.c": "int ok;\n"})
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"edit_file(**/*.pem)"})
+		_, err := call(t, NewSet(e), "create_file", map[string]any{"path": "certs/server.pem", "content": "replaced\n", "overwrite": true})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("overwrite of an edit-denied file: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "certs/server.pem", pem)
+	})
+
+	t.Run("ask with no approver", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/creds.h": secret})
+		e.Perms, _ = permissions.Parse(nil, []string{"edit_file(keys/**)"}, nil)
+		_, err := call(t, NewSet(e), "create_file", map[string]any{"path": "keys/creds.h", "content": "int secret = 0;\n", "overwrite": true})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("overwrite under an unanswered ask: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "keys/creds.h", secret)
+	})
+
+	t.Run("allowed overwrite and new file", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/creds.h": secret, "src/ok.c": "int ok;\n"})
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"read_file(keys/**)", "edit_file(**/*.pem)"})
+		s := NewSet(e)
+		out, err := call(t, s, "create_file", map[string]any{"path": "src/ok.c", "content": "int ok = 1;\n", "overwrite": true})
+		if err != nil || !strings.Contains(out, "Wrote") {
+			t.Fatalf("overwrite of an allowed file: %v\n%s", err, out)
+		}
+		unchanged(t, e.Jail.Root, "src/ok.c", "int ok = 1;\n")
+		if _, err := call(t, s, "create_file", map[string]any{"path": "src/new.c", "content": "int n;\n"}); err != nil {
+			t.Fatalf("create of a new file: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "src/new.c", "int n;\n")
+		unchanged(t, e.Jail.Root, "keys/creds.h", secret)
+	})
+
+	// list_files hides keys/. create_file must not reveal which names exist
+	// there: an existing and a missing name get the same refusal.
+	t.Run("no existence signal under a read deny", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/creds.h": secret, "src/ok.c": "int ok;\n"})
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"read_file(keys/**)"})
+		s := NewSet(e)
+		for _, args := range []map[string]any{
+			{"path": "keys/creds.h", "content": "x\n"},
+			{"path": "keys/nope.h", "content": "x\n"},
+			{"path": "keys/nope.h", "content": "x\n", "overwrite": true},
+		} {
+			_, err := call(t, s, "create_file", args)
+			if err == nil || !strings.Contains(err.Error(), "denied by policy") || strings.Contains(err.Error(), "exists") {
+				t.Fatalf("create_file %v: %v", args, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(e.Jail.Root, "keys", "nope.h")); !os.IsNotExist(err) {
+			t.Fatalf("keys/nope.h was created: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "keys/creds.h", secret)
+	})
+
+	// A denied name must not reach an allowed target through a link.
+	t.Run("denied link name to an allowed file", func(t *testing.T) {
+		e := repo(t, map[string]string{"keys/placeholder": "", "src/ok.c": "int ok;\n"})
+		if err := os.Symlink("../src/ok.c", filepath.Join(e.Jail.Root, "keys", "link.c")); err != nil {
+			t.Fatal(err)
+		}
+		e.Perms, _ = permissions.Parse(nil, nil, []string{"read_file(keys/**)", "edit_file(keys/**)"})
+		_, err := call(t, NewSet(e), "create_file", map[string]any{"path": "keys/link.c", "content": "int owned;\n", "overwrite": true})
+		if err == nil || !strings.Contains(err.Error(), "denied by policy") {
+			t.Fatalf("overwrite through a denied link name: %v", err)
+		}
+		unchanged(t, e.Jail.Root, "src/ok.c", "int ok;\n")
+	})
+}
+
 // A symlink is checked out like any other file. Its path can be one the
 // policy allows while its target is a file the policy denies. Tools must
 // apply read rules to the file that will actually be opened.

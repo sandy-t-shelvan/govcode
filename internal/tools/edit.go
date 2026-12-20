@@ -186,8 +186,26 @@ func (t *createFile) Run(ctx context.Context, a map[string]any) (string, error) 
 	if t.e.spill("create_file content for "+t.e.Jail.Rel(abs), str(a, "content")) {
 		return "", fmt.Errorf("create refused: content contains a classification marking above this repository's level (%s)", t.e.MaxLevel)
 	}
-	if _, err := os.Stat(abs); err == nil && !boolean(a, "overwrite") {
-		return "", fmt.Errorf("%s already exists; use edit_file, or set overwrite=true", rel)
+	// read_file rules come before the existence check, whether or not the
+	// file exists: "already exists", or a denial only for existing files,
+	// would tell the model which names exist where list_files hides them.
+	// So no file can be created under a read-denied path either, which is
+	// how the sandbox already treats such a directory.
+	if err := t.e.authorizePath("read_file", rel, abs); err != nil {
+		return "", err
+	}
+	// Overwrite replaces an existing file, so it is an edit. Checking only
+	// create_file let overwrite=true truncate keys/creds.h or a *.pem that
+	// edit rules deny. Both checks cover the link name and its target.
+	if _, err := os.Stat(abs); err == nil {
+		if !boolean(a, "overwrite") {
+			return "", fmt.Errorf("%s already exists; use edit_file, or set overwrite=true", rel)
+		}
+		if err := t.e.authorizePath("edit_file", rel, abs); err != nil {
+			return "", err
+		}
+	} else if !os.IsNotExist(err) {
+		return "", err
 	}
 	if err := os.MkdirAll(filepath.Dir(abs), 0o755); err != nil {
 		return "", err
