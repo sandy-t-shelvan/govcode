@@ -148,6 +148,42 @@ func (r *Repo) Diff(base, head string) (string, error) {
 	return r.Git("diff", "--no-color", "--no-ext-diff", "--binary", base, head)
 }
 
+// DiffText is the text form of the same change. A NUL byte, or a diff
+// attribute that marks the path binary, makes Diff print "Binary files
+// differ" and drop the added bytes. Scans of added lines (spillage,
+// secrets) have to use this form, or those bytes are committed unseen.
+// --no-textconv keeps a textconv driver from replacing the content.
+func (r *Repo) DiffText(base, head string) (string, error) {
+	return r.Git("diff", "--no-color", "--text", "--no-ext-diff", "--no-textconv", base, head)
+}
+
+// BinaryPaths lists the files whose new content git's own test calls
+// binary: a NUL in the first 8000 bytes. UTF-16 text, compressed files and
+// office documents look like that, and a line scan cannot read them, so a
+// marking or secret inside would pass DiffText's scans.
+func (r *Repo) BinaryPaths(base, head string) ([]string, error) {
+	out, err := r.Git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head)
+	if err != nil {
+		return nil, err
+	}
+	var bins []string
+	f := strings.Split(out, "\x00")
+	for i := 0; i+1 < len(f); i += 2 {
+		meta := strings.Fields(f[i]) // ":<old mode> <new mode> <old sha> <new sha> <status>"
+		if len(meta) != 5 || meta[4] == "D" || meta[1] == "160000" {
+			continue // deletions add nothing; a submodule entry is a commit id
+		}
+		blob, err := r.Git("cat-file", "blob", meta[3])
+		if err != nil {
+			return nil, err
+		}
+		if strings.IndexByte(blob[:min(len(blob), 8000)], 0) >= 0 {
+			bins = append(bins, f[i+1])
+		}
+	}
+	return bins, nil
+}
+
 func (r *Repo) DiffStat(base, head string) (string, error) {
 	return r.Git("diff", "--no-color", "--stat", base, head)
 }
