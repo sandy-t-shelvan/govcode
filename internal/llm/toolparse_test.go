@@ -392,6 +392,40 @@ func TestFormatMarkupInsideOtherFormat(t *testing.T) {
 	}
 }
 
+// The chosen parser reads only consecutive calls from where its format
+// starts. Markup in later text is text, and a closing ``` is never read as
+// an opener.
+func TestLaterTextIsNotACall(t *testing.T) {
+	tools := append(append([]ToolSpec{}, testTools...), ToolSpec{Name: "run_command", Properties: map[string]Property{"command": {Type: "string"}}, Required: []string{"command"}})
+	qwen := "<tool_call>\n<function=read_file>\n<parameter=path>\na.c\n</parameter>\n</function>\n</tool_call>"
+	later := "\nThe file says <function=run_command>\n<parameter=command>\nmake\n</parameter>\n</function> somewhere."
+	calls, rest := ExtractToolCalls(qwen+later, tools)
+	if len(calls) != 1 || calls[0].Name != "read_file" || rest != strings.TrimSpace(later) {
+		t.Fatalf("Qwen markup in later text: %+v rest=%q", calls, rest)
+	}
+	// Back-to-back Qwen calls still parse.
+	calls, _ = ExtractToolCalls(qwen+"\n"+qwen, tools)
+	if len(calls) != 2 {
+		t.Fatalf("two Qwen calls: %+v", calls)
+	}
+	hermes := `<tool_call>{"name":"read_file","arguments":{"path":"a.c"}}</tool_call>`
+	calls, _ = ExtractToolCalls(hermes+"\nThe file says "+`<tool_call>{"name":"run_command","arguments":{"command":"make"}}</tool_call>`, tools)
+	if len(calls) != 1 || calls[0].Name != "read_file" {
+		t.Fatalf("Hermes markup in later text: %+v", calls)
+	}
+	// The closer of a ```c fence is not an opener, so the JSON after it is
+	// text, not a fenced call; the ``` after that JSON opens a prose fence.
+	in := "```c\nint x;\n```\n{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}\n```\nmore\n```"
+	if calls, _ := ExtractToolCalls(in, tools); len(calls) != 0 {
+		t.Fatalf("call read from between fences: %+v", calls)
+	}
+	// A real untagged fenced call after a code fence still parses.
+	in = "```c\nint x;\n```\nThen:\n```\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.c\"}}\n```"
+	if calls, _ := ExtractToolCalls(in, tools); len(calls) != 1 || calls[0].Name != "read_file" {
+		t.Fatalf("fenced call after a code fence: %+v", calls)
+	}
+}
+
 func TestPlainTextNoCalls(t *testing.T) {
 	calls, rest := ExtractToolCalls("The bug is on line 12.", testTools)
 	if len(calls) != 0 || rest != "The bug is on line 12." {

@@ -32,32 +32,34 @@ func ExtractToolCalls(content string, tools []ToolSpec) ([]ToolCall, string) {
 	for _, t := range tools {
 		known[t.Name] = t
 	}
-	parse := firstFormat(content)
+	parse, at := firstFormat(content)
 	if parse == nil {
 		return nil, content
 	}
-	calls, rest := parse(content, known)
+	// Text before the format starts is prose, whatever it contains.
+	calls, rest := parse(content[at:], known)
 	if len(calls) == 0 {
 		return nil, content
 	}
-	return number(calls), rest
+	return number(calls), strings.TrimSpace(content[:at] + rest)
 }
 
 type formatParser func(string, map[string]ToolSpec) ([]ToolCall, string)
 
 var reQwenOpen = regexp.MustCompile(`<function=[A-Za-z0-9_\-]+>`)
 
-// firstFormat returns the parser for the format that starts first in s, or
-// nil. Every parser used to run over the whole reply in a fixed order, and
-// Qwen XML needs no quotes, so it survives JSON escaping: a Qwen call
-// written inside a Mistral, Hermes, fenced or Granite call's arguments ran
-// instead of that call. After <tool_call>, the next text decides between
+// firstFormat returns the parser for the format that starts first in s,
+// and where it starts, or nil. Every parser used to run over the whole
+// reply in a fixed order, and Qwen XML needs no quotes, so it survives JSON
+// escaping: a Qwen call written inside a Mistral, Hermes, fenced or Granite
+// call's arguments ran instead of that call. After <tool_call>, the next text decides between
 // Qwen (<function=) and Hermes. A bare list or object counts only when it is
-// the whole reply, and a fence only when it is tagged json or its body
-// starts as JSON; parseJSONBlocks reads no other fence. A ```json fence whose
-// body is not a call still counts, so markup inside it is not parsed. On a
-// tie the earlier entry wins: [TOOL_CALLS] before a bare list.
-func firstFormat(s string) formatParser {
+// the whole reply, and a fence only when it is tagged json, or untagged
+// with a body that starts as JSON; parseJSONBlocks reads no other fence. A
+// ```json fence whose body is not a call still counts, so markup inside it
+// is not parsed. Fences are paired, so a closer is never taken for an
+// opener. On a tie the earlier entry wins: [TOOL_CALLS] before a bare list.
+func firstFormat(s string) (formatParser, int) {
 	best, pick := len(s), formatParser(nil)
 	at := func(i int, p formatParser) {
 		if i >= 0 && i < best {
@@ -84,15 +86,28 @@ func firstFormat(s string) formatParser {
 	if strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
 		at(start, parseJSONBlocks)
 	}
-	for _, loc := range reFenceOpen.FindAllStringIndex(s, -1) {
-		tag := s[loc[0]+3:]
-		if b := strings.TrimLeft(s[loc[1]:], " \t\r\n"); strings.HasPrefix(tag, "json") || strings.HasPrefix(tag, "JSON") ||
-			strings.HasPrefix(b, "{") || strings.HasPrefix(b, "[") {
-			at(loc[0], parseJSONBlocks)
+	for i := 0; ; {
+		loc := reFenceOpen.FindStringSubmatchIndex(s[i:])
+		if loc == nil {
 			break
 		}
+		lang, bodyAt := s[i+loc[2]:i+loc[3]], i+loc[1]
+		if lang == "json" || lang == "JSON" || (lang == "" && jsonLed(s[bodyAt:])) {
+			at(i+loc[0], parseJSONBlocks)
+			break
+		}
+		rel := strings.Index(s[bodyAt:], "```")
+		if rel < 0 {
+			break
+		}
+		i = bodyAt + rel + 3
 	}
-	return pick
+	return pick, best
+}
+
+func jsonLed(s string) bool {
+	s = strings.TrimLeft(s, " \t\r\n")
+	return strings.HasPrefix(s, "{") || strings.HasPrefix(s, "[")
 }
 
 func number(calls []ToolCall) []ToolCall {
@@ -102,28 +117,41 @@ func number(calls []ToolCall) []ToolCall {
 	return calls
 }
 
-var (
-	reQwenFunc = regexp.MustCompile(`(?s)<function=([A-Za-z0-9_\-]+)>(.*?)</function>`)
-	reToolCall = regexp.MustCompile(`(?s)<tool_call>(.*?)(?:</tool_call>|$)`)
-)
+var reQwenFunc = regexp.MustCompile(`(?s)^<function=([A-Za-z0-9_\-]+)>(.*?)</function>`)
 
-// parseQwenXML reads Qwen3-Coder calls. A function whose body is not a
-// list of unique parameters (a </parameter> or <parameter= inside a value,
-// which this format cannot escape) is not a call, and then no call in the
-// reply is: the text that follows would otherwise be applied as a different
-// path or a different tool.
+// parseQwenXML reads consecutive Qwen3-Coder calls from the start of s,
+// each a <function> block, optionally inside <tool_call>. The first text
+// that is not a call ends them; markup after it is text. A function whose
+// body is not a list of unique parameters (a </parameter> or <parameter=
+// inside a value, which this format cannot escape) is not a call, and then
+// no call in the reply is: the text that follows would otherwise be applied
+// as a different path or a different tool.
 func parseQwenXML(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	var calls []ToolCall
-	for _, m := range reQwenFunc.FindAllStringSubmatch(s, -1) {
+	rest := s
+	for {
+		t := strings.TrimLeft(rest, " \t\r\n")
+		wrapped := strings.HasPrefix(t, "<tool_call>")
+		if wrapped {
+			t = strings.TrimLeft(t[len("<tool_call>"):], " \t\r\n")
+		}
+		m := reQwenFunc.FindStringSubmatch(t)
+		if m == nil {
+			break
+		}
 		args, good := qwenParameters(m[2], known[m[1]])
 		if !good {
 			return nil, s
 		}
 		b, _ := json.Marshal(args)
 		calls = append(calls, ToolCall{Name: m[1], Args: b, Source: SourceQwenXML})
+		t = t[len(m[0]):]
+		// The stop sequence can drop the final </tool_call>.
+		if u := strings.TrimLeft(t, " \t\r\n"); wrapped && strings.HasPrefix(u, "</tool_call>") {
+			t = u[len("</tool_call>"):]
+		}
+		rest = t
 	}
-	rest := reToolCall.ReplaceAllString(s, "")
-	rest = reQwenFunc.ReplaceAllString(rest, "")
 	return calls, strings.TrimSpace(rest)
 }
 
@@ -244,8 +272,9 @@ func (n nameArgs) toCall(src string) ToolCall {
 // JSON object, scanned with string boundaries, followed by </tool_call> or
 // the end of the reply (servers use the closer as a stop sequence). A
 // </tool_call> inside an argument therefore neither ends the call nor
-// starts another. The first <tool_call> that is not such a call ends the
-// scan: searching on would run a call written inside its arguments.
+// starts another. The first <tool_call> that is not such a call, or text
+// after a call, ends the scan: searching on would run a call written inside
+// an argument or quoted in prose.
 func parseHermes(s string, _ map[string]ToolSpec) ([]ToolCall, string) {
 	const open, closeTag = "<tool_call>", "</tool_call>"
 	if !strings.Contains(s, open) {
@@ -260,6 +289,11 @@ func parseHermes(s string, _ map[string]ToolSpec) ([]ToolCall, string) {
 			break
 		}
 		start := i + rel
+		if len(calls) > 0 && strings.TrimSpace(s[i:start]) != "" {
+			// Text after a call ends the calls; markup in it is text.
+			b.WriteString(s[i:])
+			break
+		}
 		b.WriteString(s[i:start])
 		obj := skipSpace(s, start+len(open))
 		n, ok := jsonObjectEnd(s[obj:])
@@ -429,7 +463,8 @@ func parseGranite(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	return calls, before
 }
 
-var reFenceOpen = regexp.MustCompile("(?s)```(?:json|JSON)?\\s*\n")
+// A fence opener: ``` and an optional language tag, then a newline.
+var reFenceOpen = regexp.MustCompile("```([A-Za-z0-9_+.#-]*)[ \t]*\r?\n")
 
 // fenceCloser is the next ``` that is outside a JSON string. A fence inside
 // a string is argument text. The scan is not a full JSON parser: a quote in
@@ -510,16 +545,20 @@ func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	type span struct{ start, end int }
 	var cut []span
 	for i := 0; i < len(s); {
-		loc := reFenceOpen.FindStringIndex(s[i:])
+		loc := reFenceOpen.FindStringSubmatchIndex(s[i:])
 		if loc == nil {
 			break
 		}
 		opener := i + loc[0]
 		bodyAt := i + loc[1]
-		// Only a body that starts as JSON can be a call, as firstFormat
-		// assumes. A code or prose fence ends at the next ```: its quotes are
-		// not JSON strings, and RepairJSON would strip prose to find a call.
-		if b := strings.TrimLeft(s[bodyAt:], " \t\r\n"); !strings.HasPrefix(b, "{") && !strings.HasPrefix(b, "[") {
+		// Only an untagged or json fence whose body starts as JSON can be a
+		// call, as firstFormat assumes. Any other fence ends at the next ```:
+		// its quotes are not JSON strings, and RepairJSON would strip prose to
+		// find a call. If it is the fence firstFormat chose, nothing is a call.
+		if lang := s[i+loc[2] : i+loc[3]]; (lang != "" && lang != "json" && lang != "JSON") || !jsonLed(s[bodyAt:]) {
+			if opener == 0 {
+				return nil, s
+			}
 			rel := strings.Index(s[bodyAt:], "```")
 			if rel < 0 {
 				break
