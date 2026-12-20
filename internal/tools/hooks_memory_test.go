@@ -199,6 +199,14 @@ func TestMemoryHonorsReadRulesAndJail(t *testing.T) {
 	if data, err := e.ReadForModel("GOVCODE.md"); err == nil || data != nil {
 		t.Fatalf("binary conventions file was loaded: %q, %v", data, err)
 	}
+	// Past git's 8000-byte binary window too.
+	late := strings.Repeat("// plain text\n", 700) + "T\x00O\x00P\x00 \x00S\x00E\x00C\x00R\x00E\x00T\x00"
+	if err := os.WriteFile(filepath.Join(e.Jail.Root, "GOVCODE.md"), []byte(late), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := e.ReadForModel("GOVCODE.md"); err == nil || data != nil {
+		t.Fatalf("conventions file with UTF-16 after 8000 bytes was loaded: %d bytes, %v", len(data), err)
+	}
 
 	// An ask rule with nobody to ask is a denial, not a silent allow.
 	e2 := repo(t, map[string]string{"src/a.c": "int x;\n", "src/GOVCODE.md": "ask me first"})

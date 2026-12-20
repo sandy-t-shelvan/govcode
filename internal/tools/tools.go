@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -267,9 +268,10 @@ func (e *Env) ReadForModel(rel string) ([]byte, error) {
 		e.refuseMemory(rel, err)
 		return nil, err
 	}
-	// The same test as read_file: UTF-16 or other binary bytes cannot be
-	// read by the spillage check, so they are not put into the prompt.
-	if strings.IndexByte(string(data[:min(len(data), 8000)]), 0) >= 0 {
+	// UTF-16 or other binary bytes cannot be read by the spillage check, so
+	// they are not put into the prompt. The whole file is checked: a NUL
+	// only past git's 8000-byte window would still hide a banner.
+	if bytes.IndexByte(data, 0) >= 0 {
 		err = fmt.Errorf("%s is a binary file", rel)
 		e.refuseMemory(rel, err)
 		return nil, err
