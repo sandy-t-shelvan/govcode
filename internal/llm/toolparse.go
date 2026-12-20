@@ -138,39 +138,31 @@ func parseHermes(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	return calls, strings.TrimSpace(reToolCall.ReplaceAllString(s, ""))
 }
 
-// One v11 call per [TOOL_CALLS] segment: name, then [ARGS], then a JSON object.
+// v11 call head: name, then optional [ARGS]. The JSON object is not part of
+// this match; it is scanned separately so a "}" or "[TOOL_CALLS]" inside a
+// string does not end the object or start another call.
 // [ARGS] is optional: Ollama strips it as a control token but can leave
 // [TOOL_CALLS] in the text (captured from Devstral-Small-2507 on Ollama
 // v0.40.16, GOV-10). Without [ARGS] the name must be a known tool.
-// Splitting on the marker first keeps one call's match from running into
-// the next, so back-to-back calls are all returned.
-var reMistralV11Seg = regexp.MustCompile(`(?s)^\s*([A-Za-z0-9_\-]+)\s*(\[ARGS\])?\s*(\{.*\})\s*(?:</s>)?\s*$`)
+var reMistralV11Head = regexp.MustCompile(`^\s*([A-Za-z0-9_\-]+)\s*(\[ARGS\])?\s*`)
 
 func parseMistral(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	idx := strings.Index(s, "[TOOL_CALLS]")
 	if idx < 0 {
 		return nil, s
 	}
-	// Newer tokenizer format: [TOOL_CALLS]name[ARGS]{...}[TOOL_CALLS]...
-	var v11 []ToolCall
-	for _, seg := range strings.Split(s[idx+len("[TOOL_CALLS]"):], "[TOOL_CALLS]") {
-		m := reMistralV11Seg.FindStringSubmatch(seg)
-		if m == nil {
-			continue
-		}
-		if _, ok := known[m[1]]; m[2] == "" && !ok {
-			continue
-		}
-		v11 = append(v11, ToolCall{Name: m[1], Args: normalizeArgs(json.RawMessage(m[3])), Source: SourceMistral})
-	}
-	if len(v11) > 0 {
-		return v11, strings.TrimSpace(s[:idx])
-	}
-	payload := RepairJSON(strings.TrimSpace(s[idx+len("[TOOL_CALLS]"):]))
+	payload := strings.TrimSpace(s[idx+len("[TOOL_CALLS]"):])
+	// Older format first: [TOOL_CALLS][{"name":...}] or {"name":...}. A v11
+	// scan of it would read a marker inside its strings as a new call.
+	fixed := RepairJSON(payload)
 	var arr []nameArgs
-	if err := json.Unmarshal([]byte(payload), &arr); err != nil {
+	if err := json.Unmarshal([]byte(fixed), &arr); err != nil {
 		var one nameArgs
-		if json.Unmarshal([]byte(payload), &one) != nil || one.Name == "" {
+		if json.Unmarshal([]byte(fixed), &one) != nil || one.Name == "" {
+			// Newer tokenizer format: name[ARGS]{...}[TOOL_CALLS]...
+			if v11 := parseMistralV11(payload, known); len(v11) > 0 {
+				return v11, strings.TrimSpace(s[:idx])
+			}
 			return nil, s
 		}
 		arr = []nameArgs{one}
@@ -182,6 +174,92 @@ func parseMistral(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 		}
 	}
 	return calls, strings.TrimSpace(s[:idx])
+}
+
+// parseMistralV11 reads back-to-back [TOOL_CALLS]name[ARGS]{...} calls
+// from the start of s. A marker counts only right after a complete call
+// object; a marker or brace inside a JSON string is argument text. The scan
+// stops at the first text that is not a call and never searches ahead for
+// a marker, which may be inside a string. Splitting on the marker before
+// parsing the JSON used to drop an edit of a file that mentions the marker
+// and let a truncated edit run the command written inside its arguments.
+func parseMistralV11(s string, known map[string]ToolSpec) []ToolCall {
+	const marker = "[TOOL_CALLS]"
+	var calls []ToolCall
+	for i := 0; i < len(s); {
+		// The head must start at i; a match further on may be argument text.
+		m := reMistralV11Head.FindStringSubmatchIndex(s[i:])
+		if m == nil || m[0] != 0 {
+			break
+		}
+		objStart := i + m[1]
+		if objStart >= len(s) || s[objStart] != '{' {
+			break
+		}
+		rel, ok := jsonObjectEnd(s[objStart:])
+		if !ok {
+			break
+		}
+		objEnd := objStart + rel
+		j := skipSpace(s, objEnd)
+		if strings.HasPrefix(s[j:], "</s>") {
+			j = skipSpace(s, j+len("</s>"))
+		}
+		if j < len(s) && !strings.HasPrefix(s[j:], marker) {
+			break
+		}
+		name := s[i+m[2] : i+m[3]]
+		if _, knownName := known[name]; m[4] >= 0 || knownName {
+			calls = append(calls, ToolCall{Name: name, Args: normalizeArgs(json.RawMessage(s[objStart:objEnd])), Source: SourceMistral})
+		}
+		i = j + len(marker)
+	}
+	return calls
+}
+
+// jsonObjectEnd returns the length of the object at the start of s.
+// Braces inside strings do not count, and an unclosed object is not an object.
+func jsonObjectEnd(s string) (int, bool) {
+	if s == "" || s[0] != '{' {
+		return 0, false
+	}
+	depth := 0
+	inStr, esc := false, false
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if inStr {
+			if esc {
+				esc = false
+				continue
+			}
+			switch c {
+			case '\\':
+				esc = true
+			case '"':
+				inStr = false
+			}
+			continue
+		}
+		switch c {
+		case '"':
+			inStr = true
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func skipSpace(s string, i int) int {
+	for i < len(s) && (s[i] == ' ' || s[i] == '\n' || s[i] == '\r' || s[i] == '\t') {
+		i++
+	}
+	return i
 }
 
 const graniteMarker = "<|tool_call|>"

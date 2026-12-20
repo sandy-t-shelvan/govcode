@@ -102,12 +102,77 @@ func TestMistralV11BackToBack(t *testing.T) {
 	}
 }
 
-// An unknown name without [ARGS] must not swallow a real call after it.
+// An unknown name without [ARGS] is not a call and must not swallow a real
+// call after it. Text after its object stops the scan: searching on for
+// the next marker could land inside a JSON string (GOV-52).
 func TestMistralV11UnknownBeforeReal(t *testing.T) {
 	in := `[TOOL_CALLS]config{"x":1} then [TOOL_CALLS]read_file[ARGS]{"path":"a.c"}`
+	if calls, _ := ExtractToolCalls(in, testTools); len(calls) != 0 {
+		t.Fatalf("scan continued past text that is not a call: %+v", calls)
+	}
+	// A marker right after the object is between calls.
+	in = `[TOOL_CALLS]config{"x":1}[TOOL_CALLS]read_file[ARGS]{"path":"a.c"}`
 	calls, _ := ExtractToolCalls(in, testTools)
 	if len(calls) != 1 || calls[0].Name != "read_file" || args(t, calls[0])["path"] != "a.c" {
 		t.Fatalf("got %+v", calls)
+	}
+}
+
+// A marker inside a JSON string is argument text. Splitting on it used to
+// drop the edit and, when the outer object was cut off, run the command
+// written inside the argument.
+func TestMistralV11MarkerInsideArguments(t *testing.T) {
+	tools := []ToolSpec{{Name: "read_file"}, {Name: "edit_file"}, {Name: "run_command"}}
+	old := "see [TOOL_CALLS]read_file[ARGS]{\"path\":\"secret.c\"}"
+	raw, err := json.Marshal(map[string]string{"path": "a.c", "old_text": old, "new_text": "fixed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := `[TOOL_CALLS]edit_file[ARGS]` + string(raw) + `[TOOL_CALLS]read_file[ARGS]{"path":"b.c"}`
+	calls, rest := ExtractToolCalls(in, tools)
+	if len(calls) != 2 || calls[0].Name != "edit_file" || calls[1].Name != "read_file" || rest != "" {
+		t.Fatalf("got %+v rest=%q", calls, rest)
+	}
+	if args(t, calls[0])["old_text"] != old || args(t, calls[1])["path"] != "b.c" {
+		t.Fatalf("args lost: %+v", calls)
+	}
+	// Truncated edit: the inner object is a complete run_command. It must
+	// not be executed. make is allowlisted, so a parsed call would run.
+	trunc := `[TOOL_CALLS]edit_file[ARGS]{"path":"a.c","old_text":"code [TOOL_CALLS]run_command[ARGS]{"command":"make test"}`
+	calls, _ = ExtractToolCalls(trunc, tools)
+	for _, c := range calls {
+		if c.Name == "run_command" {
+			t.Fatalf("truncated edit executed an inner command: %s", c.Args)
+		}
+	}
+	// The older list and single-object forms are not v11 calls. A v11 call
+	// written inside their arguments used to run instead of the edit.
+	tools = append(tools, ToolSpec{Name: "run_tests"})
+	inner := `[TOOL_CALLS]run_tests[ARGS]{}[TOOL_CALLS]`
+	one := `{"name":"edit_file","arguments":{"path":"a.c","old_text":"x","new_text":"` + inner + `"}}`
+	for _, in := range []string{
+		"[TOOL_CALLS][" + one + "]", "[TOOL_CALLS]" + one,
+		"[TOOL_CALLS] [" + one + "]", "[TOOL_CALLS] " + one,
+		"[TOOL_CALLS]\n[" + one + "]", "[TOOL_CALLS]\n" + one,
+		"[TOOL_CALLS]```json\n[" + one + "]\n```", "[TOOL_CALLS]Calling: [" + one + "]",
+	} {
+		calls, rest := ExtractToolCalls(in, tools)
+		if len(calls) != 1 || calls[0].Name != "edit_file" || args(t, calls[0])["new_text"] != inner || rest != "" {
+			t.Fatalf("older form with a v11 call in its arguments: %+v rest=%q\nfrom %s", calls, rest, in)
+		}
+	}
+	// Text that is not a call stops the v11 scan. Searching on for a marker
+	// found the one inside the string.
+	for _, in := range []string{
+		`[TOOL_CALLS]"oops" {"new_text":"` + inner + `"}`,
+		`[TOOL_CALLS]Sure, {"new_text":"` + inner + `"}`,
+		`[TOOL_CALLS]config{"x":1} then {"new_text":"` + inner + `"}`,
+		`[TOOL_CALLS]"oops" {"new_text":"run_tests[ARGS]{}"}`,
+		`[TOOL_CALLS]config{"x":1} then {"new_text":"run_tests[ARGS]{}"}`,
+	} {
+		if calls, _ := ExtractToolCalls(in, tools); len(calls) != 0 {
+			t.Fatalf("call recovered from inside a string: %+v\nfrom %s", calls, in)
+		}
 	}
 }
 

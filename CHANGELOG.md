@@ -4,9 +4,11 @@
 
 ### Security fixes
 - The fenced JSON tool-call fallback no longer ends a call at a code fence inside an argument. An edit whose text contained a markdown sample was applied with only the text before it, and a fenced call written in that sample could run (GOV-54).
+- The Mistral tool-call fallback no longer splits a call on `[TOOL_CALLS]` inside its JSON arguments. An edit whose text contained that marker was dropped, and a truncated edit could run the command written inside the argument (`make` and `gcc` are allowlisted). This applies to both the `name[ARGS]{…}` and the `[{"name":…}]` forms (GOV-52).
 - Commands (`run_command`, `run_tests`, site hooks, analyzers) can no longer read files that `read_file` rules deny or ask for: such files are masked inside the sandbox, and git data is hidden while read rules exist, so history cannot reveal them (GOV-47). New policy fields `sandbox.expose` and `sandbox.expose_git` opt specific paths, or git, back in. Policies that use them do not load in v0.3.0.
 
 ### Behaviour changes
+- The Mistral text fallback tries the older `[TOOL_CALLS][{"name":…}]` form first, also when it follows whitespace, prose or a code fence. The `name[ARGS]{…}` scan stops at the first text that is not a call instead of searching for the next `[TOOL_CALLS]`, so `[TOOL_CALLS]x{…} then [TOOL_CALLS]read_file[ARGS]{…}` recovers no call (GOV-52).
 - With read rules in the policy, git commands inside the sandbox fail unless `sandbox.expose_git: true`. The example policy no longer lists `run_command(git *)`.
 - In `best-effort` sandbox mode without bubblewrap, commands are refused while read rules protect files.
 - A directory the read rules protect as a whole (for example `keys/**`) appears empty and read-only to commands. Builds that write into such a directory need it in `sandbox.expose`.
