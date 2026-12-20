@@ -273,3 +273,19 @@ func TestReadFileRefusesNULAnywhere(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// git grep -I judges a file by its first 8000 bytes, so UTF-16 lines past
+// that window reach search raw. They are withheld, not returned (GOV-65).
+func TestSearchWithholdsNULLines(t *testing.T) {
+	wide := "T\x00O\x00P\x00 \x00S\x00E\x00C\x00R\x00E\x00T\x00\n"
+	e := repo(t, map[string]string{"late.txt": strings.Repeat("int x;\n", 1200) + wide})
+	// git grep's regex stops at a NUL, so match the first character; the
+	// hit still carries the whole raw line.
+	out, err := call(t, NewSet(e), "search", map[string]any{"pattern": "^T"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.IndexByte(out, 0) >= 0 || !strings.Contains(out, "1 matching line(s) withheld: binary content") {
+		t.Fatalf("search output: %q", out)
+	}
+}

@@ -187,7 +187,7 @@ func (t *search) Run(ctx context.Context, a map[string]any) (string, error) {
 		return ok
 	}
 	var lines []string
-	hidden, more := 0, 0
+	hidden, binary, more := 0, 0, 0
 	rd := bufio.NewReaderSize(stdout, 64<<10)
 	for {
 		l, rerr := rd.ReadString('\n')
@@ -198,6 +198,11 @@ func (t *search) Run(ctx context.Context, a map[string]any) (string, error) {
 			case !canShow(file):
 			case len(lines) >= maxSearchResults:
 				more++
+			// -I skips a file only on a NUL in git's first 8000 bytes, so a
+			// later UTF-16 line arrives raw; the spillage guard cannot read
+			// it, as in read_file (GOV-65).
+			case strings.IndexByte(text, 0) >= 0:
+				binary++
 			// The spillage guard must see the file's own line: portion marks
 			// and banner lines are recognised only at the start of a line,
 			// and a "path:lineno:" prefix would hide them from it.
@@ -221,6 +226,9 @@ func (t *search) Run(ctx context.Context, a map[string]any) (string, error) {
 	}
 	if hidden > 0 {
 		lines = append(lines, fmt.Sprintf("[govcode: %d matching line(s) withheld: classification marking above this repository's level]", hidden))
+	}
+	if binary > 0 {
+		lines = append(lines, fmt.Sprintf("[govcode: %d matching line(s) withheld: binary content]", binary))
 	}
 	if len(lines) == 0 {
 		return "No matches.", nil
