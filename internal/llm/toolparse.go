@@ -201,18 +201,43 @@ func (n nameArgs) toCall(src string) ToolCall {
 	return ToolCall{Name: n.Name, Args: normalizeArgs(a), Source: src}
 }
 
-func parseHermes(s string, known map[string]ToolSpec) ([]ToolCall, string) {
-	if !strings.Contains(s, "<tool_call>") {
+// parseHermes reads Hermes/Qwen2.5 calls. Each <tool_call> must hold one
+// JSON object, scanned with string boundaries, followed by </tool_call> or
+// the end of the reply (servers use the closer as a stop sequence). A
+// </tool_call> inside an argument therefore neither ends the call nor
+// starts another. The first <tool_call> that is not such a call ends the
+// scan: searching on would run a call written inside its arguments.
+func parseHermes(s string, _ map[string]ToolSpec) ([]ToolCall, string) {
+	const open, closeTag = "<tool_call>", "</tool_call>"
+	if !strings.Contains(s, open) {
 		return nil, s
 	}
 	var calls []ToolCall
-	for _, m := range reToolCall.FindAllStringSubmatch(s, -1) {
-		var na nameArgs
-		if json.Unmarshal([]byte(RepairJSON(m[1])), &na) == nil && na.Name != "" {
-			calls = append(calls, na.toCall(SourceHermes))
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		rel := strings.Index(s[i:], open)
+		if rel < 0 {
+			b.WriteString(s[i:])
+			break
 		}
+		start := i + rel
+		b.WriteString(s[i:start])
+		obj := skipSpace(s, start+len(open))
+		n, ok := jsonObjectEnd(s[obj:])
+		j := skipSpace(s, obj+n)
+		var na nameArgs
+		if !ok || (j < len(s) && !strings.HasPrefix(s[j:], closeTag)) ||
+			json.Unmarshal([]byte(RepairJSON(s[obj:obj+n])), &na) != nil || na.Name == "" {
+			b.WriteString(s[start:])
+			break
+		}
+		calls = append(calls, na.toCall(SourceHermes))
+		i = j + len(closeTag)
 	}
-	return calls, strings.TrimSpace(reToolCall.ReplaceAllString(s, ""))
+	if len(calls) == 0 {
+		return nil, s
+	}
+	return calls, strings.TrimSpace(b.String())
 }
 
 // v11 call head: name, then optional [ARGS]. The JSON object is not part of
