@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -135,16 +136,42 @@ func TestVerifyArtifactsChatTemplate(t *testing.T) {
 }
 
 func TestCheckOllama(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		io.WriteString(w, `{"models":[{"name":"govcode-qwen3-coder:30b-q4km","digest":"abc123"}]}`)
-	}))
-	defer srv.Close()
-	m := &Model{ID: "q", Serve: Serve{OllamaName: "govcode-qwen3-coder:30b-q4km", OllamaDigest: "sha256:abc123"}}
-	if err := CheckOllama(context.Background(), srv.URL, m); err != nil {
-		t.Fatal(err)
-	}
-	m.Serve.OllamaDigest = "def456"
-	if err := CheckOllama(context.Background(), srv.URL, m); err == nil {
-		t.Fatal("digest mismatch passed")
+	const tag = "govcode-qwen3-coder:30b-q4km"
+	digest := strings.Repeat("a", 64)
+	for _, tc := range []struct {
+		name   string
+		want   string
+		status int
+		err    string
+	}{
+		{"match", "sha256:" + digest, http.StatusOK, ""},
+		{"uppercase pin", strings.ToUpper(digest), http.StatusOK, ""},
+		{"mismatch", strings.Repeat("b", 64), http.StatusOK, "does not match"},
+		{"malformed pin", "abc123", http.StatusOK, "invalid ollama_manifest_digest"},
+		{"HTTP failure", digest, http.StatusServiceUnavailable, "503"},
+		{"redirect", digest, http.StatusFound, "302"},
+		{"trailing data", digest, http.StatusOK, "invalid character"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if tc.status == http.StatusFound && r.URL.Path == "/api/tags" {
+					http.Redirect(w, r, "/other", tc.status)
+					return
+				}
+				if tc.status != http.StatusFound {
+					w.WriteHeader(tc.status)
+				}
+				io.WriteString(w, `{"models":[{"name":"`+tag+`","digest":"`+digest+`"}]}`)
+				if tc.name == "trailing data" {
+					io.WriteString(w, `{}`)
+				}
+			}))
+			defer srv.Close()
+			m := &Model{ID: "q", Serve: Serve{OllamaName: tag, OllamaDigest: tc.want}}
+			err := CheckOllama(context.Background(), srv.URL, m)
+			if tc.err == "" && err != nil || tc.err != "" && (err == nil || !strings.Contains(err.Error(), tc.err)) {
+				t.Fatalf("CheckOllama: got %v, want %q", err, tc.err)
+			}
+		})
 	}
 }

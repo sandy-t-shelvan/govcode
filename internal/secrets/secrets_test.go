@@ -66,6 +66,12 @@ index 1..2 100644
 	if fs := ScanDiff(diff, allow); len(fs) != 0 {
 		t.Fatal("allow pattern ignored")
 	}
+	// An added line that starts with "++ " shows as "+++ " inside a hunk:
+	// it is content, not a file header.
+	plus := "diff --git a/k.pem b/k.pem\n--- a/k.pem\n+++ b/k.pem\n@@ -0,0 +1,2 @@\n+++ -----BEGIN PRIVATE KEY-----\n+x\n"
+	if fs := ScanDiff(plus, nil); len(fs) != 1 || fs[0].File != "k.pem" || fs[0].Line != 1 || fs[0].Kind != "private key" {
+		t.Fatalf("\"++ \" line: findings %+v", fs)
+	}
 	// removed lines are not findings
 	if fs := ScanDiff("+++ b/x\n@@ -1 +1 @@\n-password = \"Tr0ub4dor&3x\"\n", nil); len(fs) != 0 {
 		t.Fatal("removed line flagged")
