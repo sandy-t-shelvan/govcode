@@ -187,11 +187,15 @@ func parseMistralV11(s string, known map[string]ToolSpec) []ToolCall {
 	const marker = "[TOOL_CALLS]"
 	var calls []ToolCall
 	for i := 0; i < len(s); {
+		// The head must start at i; a match further on may be argument text.
 		m := reMistralV11Head.FindStringSubmatchIndex(s[i:])
-		if m == nil {
+		if m == nil || m[0] != 0 {
 			break
 		}
 		objStart := i + m[1]
+		if objStart >= len(s) || s[objStart] != '{' {
+			break
+		}
 		rel, ok := jsonObjectEnd(s[objStart:])
 		if !ok {
 			break

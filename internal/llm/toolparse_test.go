@@ -167,6 +167,8 @@ func TestMistralV11MarkerInsideArguments(t *testing.T) {
 		`[TOOL_CALLS]"oops" {"new_text":"` + inner + `"}`,
 		`[TOOL_CALLS]Sure, {"new_text":"` + inner + `"}`,
 		`[TOOL_CALLS]config{"x":1} then {"new_text":"` + inner + `"}`,
+		`[TOOL_CALLS]"oops" {"new_text":"run_tests[ARGS]{}"}`,
+		`[TOOL_CALLS]config{"x":1} then {"new_text":"run_tests[ARGS]{}"}`,
 	} {
 		if calls, _ := ExtractToolCalls(in, tools); len(calls) != 0 {
 			t.Fatalf("call recovered from inside a string: %+v\nfrom %s", calls, in)
