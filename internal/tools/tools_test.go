@@ -279,7 +279,9 @@ func TestReadFileRefusesNULAnywhere(t *testing.T) {
 func TestSearchWithholdsNULLines(t *testing.T) {
 	wide := "T\x00O\x00P\x00 \x00S\x00E\x00C\x00R\x00E\x00T\x00\n"
 	e := repo(t, map[string]string{"late.txt": strings.Repeat("int x;\n", 1200) + wide})
-	out, err := call(t, NewSet(e), "search", map[string]any{"pattern": "E.C.R"})
+	// git grep's regex stops at a NUL, so match the first character; the
+	// hit still carries the whole raw line.
+	out, err := call(t, NewSet(e), "search", map[string]any{"pattern": "^T"})
 	if err != nil {
 		t.Fatal(err)
 	}
