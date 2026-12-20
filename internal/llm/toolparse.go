@@ -6,6 +6,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Local models served without a matching tool-call parser (or quantized
@@ -14,7 +15,7 @@ import (
 // recovers them. It returns the calls and the content with the call markup
 // removed.
 //
-// Formats handled, in priority order:
+// Formats handled:
 //   - Qwen3-Coder XML:  <tool_call><function=NAME><parameter=K>V</parameter></function></tool_call>
 //   - Hermes/Qwen2.5:   <tool_call>{"name":..., "arguments":{...}}</tool_call>
 //   - Mistral/Devstral: [TOOL_CALLS][{"name":..., "arguments":{...}}]  or  [TOOL_CALLS]NAME[ARGS]{...}
@@ -23,30 +24,75 @@ import (
 //     every NAME is a known tool)
 //   - JSON block:       ```json {"name":..., "arguments":{...}} ``` or a fenced list of those
 //     (only if every NAME is a known tool)
+//
+// Only one format is parsed per reply: the one that starts first (see
+// firstFormat). Markup of another format after it is argument text.
 func ExtractToolCalls(content string, tools []ToolSpec) ([]ToolCall, string) {
 	known := map[string]ToolSpec{}
 	for _, t := range tools {
 		known[t.Name] = t
 	}
-	// A Qwen reply that contains <function= is handled here even when it
-	// yields no call. Falling through would execute a call that was written
-	// inside an argument after a tag closed the real one early.
-	if calls, rest, ok := parseQwenXML(content, known); ok {
-		return number(calls), rest
+	parse := firstFormat(content)
+	if parse == nil {
+		return nil, content
 	}
-	if calls, rest := parseHermes(content, known); len(calls) > 0 {
-		return number(calls), rest
+	calls, rest := parse(content, known)
+	if len(calls) == 0 {
+		return nil, content
 	}
-	if calls, rest := parseMistral(content, known); len(calls) > 0 {
-		return number(calls), rest
+	return number(calls), rest
+}
+
+type formatParser func(string, map[string]ToolSpec) ([]ToolCall, string)
+
+var reQwenOpen = regexp.MustCompile(`<function=[A-Za-z0-9_\-]+>`)
+
+// firstFormat returns the parser for the format that starts first in s, or
+// nil. Every parser used to run over the whole reply in a fixed order, and
+// Qwen XML needs no quotes, so it survives JSON escaping: a Qwen call
+// written inside a Mistral, Hermes, fenced or Granite call's arguments ran
+// instead of that call. After <tool_call>, the next text decides between
+// Qwen (<function=) and Hermes. A bare list or object counts only when it is
+// the whole reply, and a fence only when it is tagged json or its body
+// starts as JSON; parseJSONBlocks reads no other fence. A ```json fence whose
+// body is not a call still counts, so markup inside it is not parsed. On a
+// tie the earlier entry wins: [TOOL_CALLS] before a bare list.
+func firstFormat(s string) formatParser {
+	best, pick := len(s), formatParser(nil)
+	at := func(i int, p formatParser) {
+		if i >= 0 && i < best {
+			best, pick = i, p
+		}
 	}
-	if calls, rest := parseGranite(content, known); len(calls) > 0 {
-		return number(calls), rest
+	if i := strings.Index(s, "<tool_call>"); i >= 0 {
+		if strings.HasPrefix(strings.TrimLeft(s[i+len("<tool_call>"):], " \t\r\n"), "<function=") {
+			at(i, parseQwenXML)
+		} else {
+			at(i, parseHermes)
+		}
 	}
-	if calls, rest := parseJSONBlocks(content, known); len(calls) > 0 {
-		return number(calls), rest
+	if loc := reQwenOpen.FindStringIndex(s); loc != nil {
+		at(loc[0], parseQwenXML)
 	}
-	return nil, content
+	at(strings.Index(s, "[TOOL_CALLS]"), parseMistral)
+	at(strings.Index(s, graniteMarker), parseGranite)
+	t := strings.TrimSpace(s)
+	start := len(s) - len(strings.TrimLeftFunc(s, unicode.IsSpace))
+	if strings.HasPrefix(t, "[") && strings.HasSuffix(t, "]") {
+		at(start, parseGranite)
+	}
+	if strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
+		at(start, parseJSONBlocks)
+	}
+	for _, loc := range reFenceOpen.FindAllStringIndex(s, -1) {
+		tag := s[loc[0]+3:]
+		if b := strings.TrimLeft(s[loc[1]:], " \t\r\n"); strings.HasPrefix(tag, "json") || strings.HasPrefix(tag, "JSON") ||
+			strings.HasPrefix(b, "{") || strings.HasPrefix(b, "[") {
+			at(loc[0], parseJSONBlocks)
+			break
+		}
+	}
+	return pick
 }
 
 func number(calls []ToolCall) []ToolCall {
@@ -61,31 +107,24 @@ var (
 	reToolCall = regexp.MustCompile(`(?s)<tool_call>(.*?)(?:</tool_call>|$)`)
 )
 
-// parseQwenXML reads Qwen3-Coder calls. ok is false when s is not this
-// format. A function whose body is not a list of unique parameters (a
-// </parameter> or <parameter= inside a value, which this format cannot
-// escape) is not a call: the text that follows would otherwise be applied
-// as a different path or a different tool. ok is still true in that case so
-// the caller does not parse the argument again with another format.
-func parseQwenXML(s string, known map[string]ToolSpec) (calls []ToolCall, rest string, ok bool) {
-	if !strings.Contains(s, "<function=") {
-		return nil, s, false
-	}
-	matches := reQwenFunc.FindAllStringSubmatch(s, -1)
-	if len(matches) == 0 {
-		return nil, s, false
-	}
-	for _, m := range matches {
+// parseQwenXML reads Qwen3-Coder calls. A function whose body is not a
+// list of unique parameters (a </parameter> or <parameter= inside a value,
+// which this format cannot escape) is not a call, and then no call in the
+// reply is: the text that follows would otherwise be applied as a different
+// path or a different tool.
+func parseQwenXML(s string, known map[string]ToolSpec) ([]ToolCall, string) {
+	var calls []ToolCall
+	for _, m := range reQwenFunc.FindAllStringSubmatch(s, -1) {
 		args, good := qwenParameters(m[2], known[m[1]])
 		if !good {
-			return nil, s, true
+			return nil, s
 		}
 		b, _ := json.Marshal(args)
 		calls = append(calls, ToolCall{Name: m[1], Args: b, Source: SourceQwenXML})
 	}
-	rest = reToolCall.ReplaceAllString(s, "")
+	rest := reToolCall.ReplaceAllString(s, "")
 	rest = reQwenFunc.ReplaceAllString(rest, "")
-	return calls, strings.TrimSpace(rest), true
+	return calls, strings.TrimSpace(rest)
 }
 
 // qwenParameters reads one <function> body. The body must be only
@@ -456,6 +495,14 @@ func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 		calls = append(calls, na.toCall(SourceJSON))
 		return true
 	}
+	// A reply that is one object is that call or nothing. A fence inside it
+	// is argument text, even when an unescaped quote broke the object.
+	if t := strings.TrimSpace(s); strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") {
+		if try(t) {
+			return calls, ""
+		}
+		return nil, s
+	}
 	// A fence ends a block only after one JSON value. ``` inside a string
 	// stays part of that value. Repairing up to the first fence would turn
 	// an edit of a markdown sample into a write of only the text before the
@@ -469,6 +516,17 @@ func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 		}
 		opener := i + loc[0]
 		bodyAt := i + loc[1]
+		// Only a body that starts as JSON can be a call, as firstFormat
+		// assumes. A code or prose fence ends at the next ```: its quotes are
+		// not JSON strings, and RepairJSON would strip prose to find a call.
+		if b := strings.TrimLeft(s[bodyAt:], " \t\r\n"); !strings.HasPrefix(b, "{") && !strings.HasPrefix(b, "[") {
+			rel := strings.Index(s[bodyAt:], "```")
+			if rel < 0 {
+				break
+			}
+			i = bodyAt + rel + 3
+			continue
+		}
 		dec := json.NewDecoder(strings.NewReader(s[bodyAt:]))
 		var raw json.RawMessage
 		if err := dec.Decode(&raw); err == nil {
@@ -489,12 +547,7 @@ func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 			}
 			break
 		}
-		// Only a body that starts as JSON is scanned for strings: a quote in a
-		// code or prose fence is not one and would swallow the fences after it.
-		rel := strings.Index(s[bodyAt:], "```")
-		if b := strings.TrimLeft(s[bodyAt:], " \t\r\n"); strings.HasPrefix(b, "{") || strings.HasPrefix(b, "[") {
-			rel = fenceCloser(s[bodyAt:])
-		}
+		rel := fenceCloser(s[bodyAt:])
 		if rel < 0 {
 			tail := s[bodyAt:]
 			if !strings.Contains(tail, "```") && try(tail) {
@@ -515,12 +568,6 @@ func parseJSONBlocks(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	rest := s
 	for n := len(cut) - 1; n >= 0; n-- {
 		rest = rest[:cut[n].start] + rest[cut[n].end:]
-	}
-	if len(calls) == 0 {
-		t := strings.TrimSpace(s)
-		if strings.HasPrefix(t, "{") && strings.HasSuffix(t, "}") && try(t) {
-			rest = ""
-		}
 	}
 	return calls, strings.TrimSpace(rest)
 }

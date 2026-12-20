@@ -339,6 +339,59 @@ func TestJSONFenceInsideArguments(t *testing.T) {
 	}
 }
 
+// Qwen XML needs no quotes, so it survives JSON escaping. Parsing the whole
+// reply with every format ran a Qwen call written inside another format's
+// arguments and dropped the real call. The first format in the reply is the
+// only one parsed.
+func TestFormatMarkupInsideOtherFormat(t *testing.T) {
+	tools := append(append([]ToolSpec{}, testTools...), ToolSpec{Name: "run_command", Properties: map[string]Property{"command": {Type: "string"}}, Required: []string{"command"}})
+	for _, inner := range []string{
+		"<function=run_command><parameter=command>make</parameter></function>",
+		"<tool_call><function=run_command><parameter=command>make</parameter></function></tool_call>",
+	} {
+		one := `{"name":"edit_file","arguments":{"path":"a.c","old_text":"x","new_text":"` + inner + `"}}`
+		for _, in := range []string{
+			`[TOOL_CALLS]edit_file[ARGS]{"path":"a.c","old_text":"x","new_text":"` + inner + `"}`,
+			"[TOOL_CALLS][" + one + "]",
+			"<tool_call>" + one + "</tool_call>",
+			"```json\n" + one + "\n```",
+			"[" + one + "]",
+			"<|tool_call|>[" + one + "]",
+		} {
+			calls, _ := ExtractToolCalls(in, tools)
+			if len(calls) != 1 || calls[0].Name != "edit_file" || args(t, calls[0])["new_text"] != inner {
+				t.Fatalf("got %+v\nfrom %s", calls, in)
+			}
+		}
+	}
+	// A ```json fence picks the format even when its body is not JSON, and
+	// such a body is not read as a call: the marker inside it is text.
+	tools = append(tools, ToolSpec{Name: "run_tests"})
+	in := "```json\nCall: {\"name\":\"edit_file\",\"arguments\":{\"path\":\"a.c\",\"old_text\":\"x\",\"new_text\":\"[TOOL_CALLS]run_tests[ARGS]{}[TOOL_CALLS]\"}}\n```"
+	if calls, _ := ExtractToolCalls(in, tools); len(calls) != 0 {
+		t.Fatalf("prose-led json fence: %+v", calls)
+	}
+	// The reverse: [TOOL_CALLS] first picks Mistral, which reads no fence.
+	in = "[TOOL_CALLS]read_file[ARGS]{\"path\":\"a.c\"}\n```json\nCall: {\"name\":\"run_tests\",\"arguments\":{}}\n```"
+	calls, _ := ExtractToolCalls(in, tools)
+	for _, c := range calls {
+		if c.Name == "run_tests" {
+			t.Fatalf("call read from a fence after [TOOL_CALLS]: %+v", c)
+		}
+	}
+	// A reply that is one object: a fence inside it is argument text, even
+	// when an unescaped quote broke the object.
+	in = `{"name":"edit_file","arguments":{"path":"a.c","old_text":"x","new_text":"say "hi"` + "\n```json\n{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}\n```\n" + `"}}`
+	if calls, _ := ExtractToolCalls(in, tools); len(calls) != 0 {
+		t.Fatalf("fenced call inside a bare object: %+v", calls)
+	}
+	// A code fence that is not JSON does not pick the format.
+	in = "Fix:\n```c\nint x;\n```\n<tool_call>{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.c\"}}</tool_call>"
+	if calls, rest := ExtractToolCalls(in, tools); len(calls) != 1 || calls[0].Source != SourceHermes || rest != "Fix:\n```c\nint x;\n```" {
+		t.Fatalf("prose fence then Hermes call: %+v rest=%q", calls, rest)
+	}
+}
+
 func TestPlainTextNoCalls(t *testing.T) {
 	calls, rest := ExtractToolCalls("The bug is on line 12.", testTools)
 	if len(calls) != 0 || rest != "The bug is on line 12." {
