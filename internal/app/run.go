@@ -369,7 +369,15 @@ func (a *App) execute(ctx context.Context, o RunOptions, st *runstate.State, bac
 	if err != nil {
 		return nil, err
 	}
+	bins, err := a.Repo.BinaryPaths(base, head)
+	if err != nil {
+		return nil, err
+	}
 	var blocked []string
+	for _, f := range bins {
+		blocked = append(blocked, "binary content cannot be scanned for markings or secrets: "+f)
+		sess.Record("binary_blocked", map[string]any{"proposal": id, "file": f})
+	}
 	if maxLevel != marking.Unknown {
 		if fs := marking.Above(addedLines(scanDiff), maxLevel); len(fs) > 0 {
 			blocked = append(blocked, fmt.Sprintf("spillage: %d added line(s) marked %s, above repository level %s", len(fs), marking.Highest(fs), maxLevel))
@@ -464,11 +472,19 @@ func (a *App) loadMemory(wt string, env *tools.Env, sess interface {
 }
 
 // addedLines returns only the "+" lines of a unified diff, so the guard
-// judges what the proposal introduces, not what it removes.
+// judges what the proposal introduces, not what it removes. "+++ " is a
+// file header only before a file's first hunk: inside a hunk it is an
+// added line that starts with "++ ".
 func addedLines(diff string) string {
 	var b strings.Builder
+	inHunk := false
 	for _, l := range strings.Split(diff, "\n") {
-		if strings.HasPrefix(l, "+") && !strings.HasPrefix(l, "+++ ") {
+		switch {
+		case strings.HasPrefix(l, "diff --git "):
+			inHunk = false
+		case strings.HasPrefix(l, "@@"):
+			inHunk = true
+		case inHunk && strings.HasPrefix(l, "+"):
 			b.WriteString(l[1:])
 			b.WriteByte('\n')
 		}
