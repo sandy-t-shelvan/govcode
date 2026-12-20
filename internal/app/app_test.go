@@ -637,9 +637,11 @@ func TestRunHidesReadProtectedFilesFromCommands(t *testing.T) {
 
 // Analyzers and site checks run in the sandbox, so they cannot see a file the
 // read rules hide. A change to such a file must block, not pass unchecked.
+// A read deny now also refuses create_file (GOV-57), so the file is planted
+// under an ask rule a human approves: ask hides the path from commands too.
 func TestChangeToHiddenFileBlocksChecks(t *testing.T) {
 	a, _, err := openWorld(t, func(p *policy.Policy) {
-		p.Permissions.Deny = append(p.Permissions.Deny, "read_file(keys/**)")
+		p.Permissions.Ask = append(p.Permissions.Ask, "read_file(keys/**)")
 		p.Analysis.Required = true
 		p.Analysis.Analyzers = []analysis.Analyzer{{Name: "true", Extensions: []string{".h", ".c"}, Command: "true"}}
 	})
@@ -656,9 +658,12 @@ func TestChangeToHiddenFileBlocksChecks(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{{Name: "run_tests", Args: json.RawMessage(`{}`), Source: llm.SourceNative}}},
 		{ToolCalls: []llm.ToolCall{{Name: "finish", Args: json.RawMessage(`{"summary":"added"}`), Source: llm.SourceNative}}},
 	}}
-	p, err := a.Run(context.Background(), RunOptions{Task: "add a header", Backend: be})
+	p, err := a.Run(context.Background(), RunOptions{Task: "add a header", Backend: be, Approver: approveAll{}})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if p == nil {
+		t.Fatal("no proposal: create_file under the approved ask rule made no change")
 	}
 	if p.Status != proposal.StatusBlocked || !strings.Contains(strings.Join(p.Blocked, "\n"), "checks cannot see keys/new.h") {
 		t.Fatalf("status=%s blocked=%v", p.Status, p.Blocked)
@@ -693,6 +698,11 @@ func TestPreflightReportsSandboxHiding(t *testing.T) {
 // skipNoBwrap skips a sandbox test when bubblewrap is unusable, unless
 // GOVCODE_REQUIRE_BWRAP=1 (set in CI), where a skip would turn the
 // sandbox security tests into silent no-ops: then it fails instead.
+// approveAll answers every ask prompt with yes.
+type approveAll struct{}
+
+func (approveAll) Approve(string) (bool, string) { return true, "tester" }
+
 func skipNoBwrap(t *testing.T) {
 	t.Helper()
 	if os.Getenv("GOVCODE_REQUIRE_BWRAP") == "1" {
