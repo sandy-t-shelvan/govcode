@@ -116,11 +116,14 @@ func qwenParameters(body string, spec ToolSpec) (map[string]any, bool) {
 		if !found || strings.Contains(val, "<parameter=") {
 			return nil, false
 		}
-		typ := ""
-		if spec.Properties != nil {
-			typ = spec.Properties[name].Type
+		// A name the schema lacks can be a </parameter><parameter=x> written
+		// inside the value. ValidateArgs would drop it silently and apply the
+		// value cut short, so the call is refused. Unknown tools never run.
+		p, inSchema := spec.Properties[name]
+		if spec.Name != "" && !inSchema {
+			return nil, false
 		}
-		args[name] = coerceXMLValue(trimOneNewline(val), typ)
+		args[name] = coerceXMLValue(trimOneNewline(val), p.Type)
 		s = rest
 	}
 }
