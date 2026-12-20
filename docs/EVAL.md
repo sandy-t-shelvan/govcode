@@ -211,8 +211,19 @@ What it shows:
     | Ollama | 1/6 |
 
     The escaped runs that failed did look like Ollama's failures: 22 and 24 failed executions, ending at the turn limit. The baseline never went above 10 on these tasks. But 9 of 12 passed against Ollama's 1 of 6, so the encoding is at most a small effect. Evidence, scratch templates and the renderer are in [`results/gov-10-devstral-gpu/ollama-gap/`](results/gov-10-devstral-gpu/ollama-gap/).
-  - **Not tested:** the samplers. Ollama sends top_p 0.9 and min_p 0; llama.cpp defaults to top_p 0.95 and min_p 0.05 (`common/common.h`). The next step is an Ollama scratch model with `PARAMETER top_p 0.95` and `PARAMETER min_p 0.05` on tasks 04 and 09. Any Modelfile change replaces the pinned digest, so a fix means re-staging and re-running the full Ollama eval.
+  - **Sampler follow-up:** Ollama defaults to `top_p 0.9` and `min_p 0`; llama.cpp defaults to `top_p 0.95` and `min_p 0.05` (`common/common.h`). [GOV-50](#ollama-sampler-follow-up-gov-50) tested the llama.cpp values on Ollama without changing the production model.
 - **Recommendation:** serve Devstral with llama.cpp or vLLM until the Ollama gap is understood. Ollama works, but it has the least margin.
+
+## Ollama sampler follow-up (GOV-50)
+
+On the same GPU and Ollama v0.40.16 instance, we compared the locked Devstral model against a scratch model that changed only `top_p` to `0.95` and `min_p` to `0.05`. We ran tasks 04 (C++) and 09 (COBOL) at seeds 42, 1, and 2. See the [reproduction steps and raw reports](results/gov-50-ollama-sampler/).
+
+| Ollama configuration | Task 04 passed | Task 09 passed | Native and valid calls | Executed without error |
+|---|---:|---:|---:|---:|
+| Locked control (`top_p 0.9`, `min_p 0`) | 0/3 | 0/3 | 180/180 | 57/180 (32%) |
+| Scratch (`top_p 0.95`, `min_p 0.05`) | 0/3 | 0/3 | 180/180 | 51/180 (28%) |
+
+All 12 cases ran to the 30-turn limit with no skips; none passed the hidden checker. The fresh control scored 0/6 rather than GOV-10’s historical 1/6. Against the paired control, the two sampler changes together did not improve the pass rate and fell short of the **5/6** re-staging threshold. This does not rule out other sampler differences or establish the cause of the llama.cpp gap. We did not re-stage, change the Modelfile or lock, or run the full suite of model tasks. The deployment recommendation remains llama.cpp or vLLM for Devstral.
 
 ## Devstral-Small-2507 BF16 on GPU, vLLM (GOV-9 staging)
 
@@ -258,5 +269,5 @@ Getting it to run found two problems, both fixed in GOV-9:
 ## Still to measure
 
 - Qwen3-Coder-30B-A3B. It is CN-origin and runs only where the AO has granted an exception, so it was not run.
-- Why Ollama scores below llama.cpp on the same GGUF. Prompt rendering is measured and is at most a small effect; the sampler settings (top_p, min_p) are next.
+- Why Ollama scores below llama.cpp on the same GGUF. Matching the tested prompt rendering did not explain the gap, and matching `top_p` and `min_p` did not recover tasks 04 and 09.
 - An air-gapped GPU run on the RHEL target host (GOV-39).

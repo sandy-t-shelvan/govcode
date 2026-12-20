@@ -20,7 +20,7 @@
 
 ### 2. Agent confined to one repo
 - The policy names exactly one `repo_root`; govcode refuses to run anywhere else.
-- Each run gets its own git worktree. Every file path goes through `tools.Jail`: absolute paths outside the worktree, `..` escapes, symlinks pointing out, `.git` and `.govcode` are all refused.
+- Each run gets its own git worktree. Every file path goes through `tools.Jail`: absolute paths outside the worktree, `..` escapes, symlinks pointing out, `.git` and `.govcode` are all refused. A symlink that stays inside the repository is resolved before the file is opened, and permission rules are applied to the requested path and to the target. A link cannot be used to read or edit a protected file, or to reach `.git` or `.govcode`.
 - Commands see the system directories read-only and the worktree read-write. They do not see `$HOME` (where signing keys live), other repositories, the policy, or the audit log; `state_dir` must be outside `repo_root`. The process group is killed on timeout.
 - A command outside the allowlist needs a typed `y` on `/dev/tty`, so piped input cannot approve it. An allowlisted prefix only auto-approves the simple case: any `;`, `&&`, `|`, `$( )`, backticks or redirection sends the command back to the human.
 - Commits use `core.hooksPath=/dev/null` and `--no-verify`, so hooks the model wrote never run.
@@ -141,7 +141,7 @@ See [SUPPLY_CHAIN.md](SUPPLY_CHAIN.md). In strict mode the binary refuses to sta
 ## Known limitations (read before an ATO)
 
 1. **File keys are bound to a uid, not a person.** A file key is protected by file permissions (0600, owner check), so anyone with that user's uid, or root, can sign as them. To bind signatures to a person, use a PIV/CAC token (section 5a): set `trust.user_ca` and `require_hardware_approver`. File keys then remain only for proposers at sites that allow it. The PKCS#11 signer has been tested with SoftHSM2 and OpenSC; **it has not yet been tested with a physical CAC and a site CA bundle.**
-2. **FIPS.** The release build links Go Cryptographic Module v1.0.0 in FIPS 140-3 mode (`GOFIPS140=v1.0.0`; `GODEBUG=fips140=on` is the default). The Go 1.27.4 toolchain lists v1.0.0 as certified (`lib/fips140/certified.txt`). Your crypto reviewer should still record the CMVP certificate number in the ATO package.
+2. **FIPS.** The release build links Go Cryptographic Module v1.0.0 in FIPS 140-3 mode (`GOFIPS140=v1.0.0`; `GODEBUG=fips140=on` is the default). The Go 1.27.5 toolchain lists v1.0.0 as certified (`lib/fips140/certified.txt`). Your crypto reviewer should still record the CMVP certificate number in the ATO package.
 3. **Truncation detection needs landed commits.** Activity after the last landed commit, such as proposals that were rejected or never decided, is protected by the chain and `chattr +a` but has no git anchor. Copy the log head (`govcode audit verify` prints it) to WORM media or your SIEM on a schedule.
 4. **The sandbox depends on the kernel.** Without unprivileged user namespaces, `sandbox.mode: required` refuses to run, which is correct. `best-effort` falls back to running commands unsandboxed and records `sandbox=none` in the audit log.
 5. **The model can be wrong.** The approval step is the control. The test gate and the diff review reduce risk but do not replace code review.

@@ -142,12 +142,77 @@ func TestMistralV11BackToBack(t *testing.T) {
 	}
 }
 
-// An unknown name without [ARGS] must not swallow a real call after it.
+// An unknown name without [ARGS] is not a call and must not swallow a real
+// call after it. Text after its object stops the scan: searching on for
+// the next marker could land inside a JSON string (GOV-52).
 func TestMistralV11UnknownBeforeReal(t *testing.T) {
 	in := `[TOOL_CALLS]config{"x":1} then [TOOL_CALLS]read_file[ARGS]{"path":"a.c"}`
+	if calls, _ := ExtractToolCalls(in, testTools); len(calls) != 0 {
+		t.Fatalf("scan continued past text that is not a call: %+v", calls)
+	}
+	// A marker right after the object is between calls.
+	in = `[TOOL_CALLS]config{"x":1}[TOOL_CALLS]read_file[ARGS]{"path":"a.c"}`
 	calls, _ := ExtractToolCalls(in, testTools)
 	if len(calls) != 1 || calls[0].Name != "read_file" || args(t, calls[0])["path"] != "a.c" {
 		t.Fatalf("got %+v", calls)
+	}
+}
+
+// A marker inside a JSON string is argument text. Splitting on it used to
+// drop the edit and, when the outer object was cut off, run the command
+// written inside the argument.
+func TestMistralV11MarkerInsideArguments(t *testing.T) {
+	tools := []ToolSpec{{Name: "read_file"}, {Name: "edit_file"}, {Name: "run_command"}}
+	old := "see [TOOL_CALLS]read_file[ARGS]{\"path\":\"secret.c\"}"
+	raw, err := json.Marshal(map[string]string{"path": "a.c", "old_text": old, "new_text": "fixed"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := `[TOOL_CALLS]edit_file[ARGS]` + string(raw) + `[TOOL_CALLS]read_file[ARGS]{"path":"b.c"}`
+	calls, rest := ExtractToolCalls(in, tools)
+	if len(calls) != 2 || calls[0].Name != "edit_file" || calls[1].Name != "read_file" || rest != "" {
+		t.Fatalf("got %+v rest=%q", calls, rest)
+	}
+	if args(t, calls[0])["old_text"] != old || args(t, calls[1])["path"] != "b.c" {
+		t.Fatalf("args lost: %+v", calls)
+	}
+	// Truncated edit: the inner object is a complete run_command. It must
+	// not be executed. make is allowlisted, so a parsed call would run.
+	trunc := `[TOOL_CALLS]edit_file[ARGS]{"path":"a.c","old_text":"code [TOOL_CALLS]run_command[ARGS]{"command":"make test"}`
+	calls, _ = ExtractToolCalls(trunc, tools)
+	for _, c := range calls {
+		if c.Name == "run_command" {
+			t.Fatalf("truncated edit executed an inner command: %s", c.Args)
+		}
+	}
+	// The older list and single-object forms are not v11 calls. A v11 call
+	// written inside their arguments used to run instead of the edit.
+	tools = append(tools, ToolSpec{Name: "run_tests"})
+	inner := `[TOOL_CALLS]run_tests[ARGS]{}[TOOL_CALLS]`
+	one := `{"name":"edit_file","arguments":{"path":"a.c","old_text":"x","new_text":"` + inner + `"}}`
+	for _, in := range []string{
+		"[TOOL_CALLS][" + one + "]", "[TOOL_CALLS]" + one,
+		"[TOOL_CALLS] [" + one + "]", "[TOOL_CALLS] " + one,
+		"[TOOL_CALLS]\n[" + one + "]", "[TOOL_CALLS]\n" + one,
+		"[TOOL_CALLS]```json\n[" + one + "]\n```", "[TOOL_CALLS]Calling: [" + one + "]",
+	} {
+		calls, rest := ExtractToolCalls(in, tools)
+		if len(calls) != 1 || calls[0].Name != "edit_file" || args(t, calls[0])["new_text"] != inner || rest != "" {
+			t.Fatalf("older form with a v11 call in its arguments: %+v rest=%q\nfrom %s", calls, rest, in)
+		}
+	}
+	// Text that is not a call stops the v11 scan. Searching on for a marker
+	// found the one inside the string.
+	for _, in := range []string{
+		`[TOOL_CALLS]"oops" {"new_text":"` + inner + `"}`,
+		`[TOOL_CALLS]Sure, {"new_text":"` + inner + `"}`,
+		`[TOOL_CALLS]config{"x":1} then {"new_text":"` + inner + `"}`,
+		`[TOOL_CALLS]"oops" {"new_text":"run_tests[ARGS]{}"}`,
+		`[TOOL_CALLS]config{"x":1} then {"new_text":"run_tests[ARGS]{}"}`,
+	} {
+		if calls, _ := ExtractToolCalls(in, tools); len(calls) != 0 {
+			t.Fatalf("call recovered from inside a string: %+v\nfrom %s", calls, in)
+		}
 	}
 }
 
@@ -156,6 +221,60 @@ func TestJSONFenceOnlyKnownTools(t *testing.T) {
 	calls, _ := ExtractToolCalls(in, testTools)
 	if len(calls) != 1 || calls[0].Name != "read_file" {
 		t.Fatalf("got %+v", calls)
+	}
+}
+
+// A code fence inside an argument is text. The fence regex used to end the
+// block at the first ``` and repair the cut-off object, so an edit whose
+// new_text contains a markdown sample was written without that sample.
+// A fence that actually ends the JSON string must not be repaired into a
+// truncated edit, and must not run the example call that follows it.
+// Trailing commas and a prose fence before a real call still parse.
+func TestJSONFenceInsideArguments(t *testing.T) {
+	tools := append(testTools, ToolSpec{Name: "run_command", Properties: map[string]Property{
+		"command": {Type: "string"}}, Required: []string{"command"}})
+	newText := "Run it:\n```\nmake test\n```\n\nExample:\n\n```json\n{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}\n```\n"
+	argsJSON, err := json.Marshal(map[string]any{"path": "README.md", "old_text": "intro", "new_text": newText})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Models write the name first. json.Marshal of a map would not.
+	calls, _ := ExtractToolCalls("```json\n{\"name\":\"edit_file\",\"arguments\":"+string(argsJSON)+"}\n```", tools)
+	if len(calls) != 1 || calls[0].Name != "edit_file" {
+		t.Fatalf("got %+v", calls)
+	}
+	if got := args(t, calls[0])["new_text"]; got != newText {
+		t.Fatalf("new_text = %q", got)
+	}
+	// The first fence ends the string, so the object is not JSON. Repairing
+	// it used to write new_text "Run it:\n" and drop the rest.
+	cut := "```json\n" +
+		`{"name":"edit_file","arguments":{"path":"README.md","old_text":"intro","new_text":"Run it:\n` +
+		"```\nmake test\n```\n\nExample:\n\n```json\n" +
+		`{"name":"run_command","arguments":{"command":"make"}}` +
+		"\n```\n\"}}\n```"
+	if calls, _ := ExtractToolCalls(cut, tools); len(calls) != 0 {
+		t.Fatalf("truncated fence was executed: %+v", calls)
+	}
+	// A fence the model simply did not finish has no ``` in the argument, so
+	// the missing brace is still repaired.
+	trunc := "```json\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.c\""
+	if calls, _ := ExtractToolCalls(trunc, tools); len(calls) != 1 || calls[0].Name != "read_file" || args(t, calls[0])["path"] != "a.c" {
+		t.Fatalf("truncated fence: %+v", calls)
+	}
+	comma := "```json\n{\"name\": \"read_file\", \"arguments\": {\"path\": \"main.c\",}}\n```"
+	if calls, _ := ExtractToolCalls(comma, tools); len(calls) != 1 || calls[0].Name != "read_file" {
+		t.Fatalf("trailing comma fence: %+v", calls)
+	}
+	prose := "```\nnot a call\n```\n```json\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.c\"}}\n```"
+	if calls, _ := ExtractToolCalls(prose, tools); len(calls) != 1 || args(t, calls[0])["path"] != "a.c" {
+		t.Fatalf("prose fence then call: %+v", calls)
+	}
+	// A quote in a code fence is not a JSON string. Scanning it as one used
+	// to swallow the call fence that follows.
+	quote := "Fix:\n```\nif (c == '\"') return;\n```\n```json\n{\"name\":\"read_file\",\"arguments\":{\"path\":\"a.c\"}}\n```"
+	if calls, rest := ExtractToolCalls(quote, tools); len(calls) != 1 || args(t, calls[0])["path"] != "a.c" || rest != "Fix:\n```\nif (c == '\"') return;\n```" {
+		t.Fatalf("code fence with a quote, then call: %+v rest=%q", calls, rest)
 	}
 }
 
