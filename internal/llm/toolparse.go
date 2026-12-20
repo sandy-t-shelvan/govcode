@@ -96,11 +96,19 @@ func parseQwenXML(s string, known map[string]ToolSpec) (calls []ToolCall, rest s
 func qwenParameters(body string, spec ToolSpec) (map[string]any, bool) {
 	args := map[string]any{}
 	s := body
+	// Qwen3-Coder puts every tag on its own line. Once a call does, a tag
+	// glued to text is markup written inside a value: it could set a
+	// parameter the call had not set yet (overwrite=true).
+	framed := false
 	for {
-		s = strings.TrimLeft(s, " \t\r\n")
-		if s == "" {
+		t := strings.TrimLeft(s, " \t\r\n")
+		if t == "" {
 			return args, true
 		}
+		if framed && !strings.Contains(s[:len(s)-len(t)], "\n") {
+			return nil, false
+		}
+		s = t
 		const open = "<parameter="
 		if !strings.HasPrefix(s, open) {
 			return nil, false
@@ -114,6 +122,12 @@ func qwenParameters(body string, spec ToolSpec) (map[string]any, bool) {
 		}
 		val, rest, found := strings.Cut(after, "</parameter>")
 		if !found || strings.Contains(val, "<parameter=") {
+			return nil, false
+		}
+		if len(args) == 0 {
+			framed = strings.HasPrefix(val, "\n")
+		}
+		if framed && (!strings.HasPrefix(val, "\n") || !strings.HasSuffix(val, "\n")) {
 			return nil, false
 		}
 		// A name the schema lacks can be a </parameter><parameter=x> written

@@ -45,6 +45,8 @@ func TestQwenXML(t *testing.T) {
 func TestQwenParameterTagInsideArguments(t *testing.T) {
 	tools := append(append([]ToolSpec{}, testTools...), ToolSpec{
 		Name: "run_command", Properties: map[string]Property{"command": {Type: "string"}}, Required: []string{"command"},
+	}, ToolSpec{
+		Name: "create_file", Properties: map[string]Property{"path": {Type: "string"}, "content": {Type: "string"}, "overwrite": {Type: "boolean"}}, Required: []string{"path", "content"},
 	})
 	cases := []string{
 		"<tool_call><function=edit_file><parameter=path>a.c</parameter><parameter=old_text>int x;</parameter><parameter=new_text>before </parameter> after</parameter></function></tool_call>",
@@ -55,6 +57,11 @@ func TestQwenParameterTagInsideArguments(t *testing.T) {
 		"<tool_call>\n<function=edit_file>\n<parameter=path>\na.c\n</parameter>\n<parameter=old_text>\nint x;\n</parameter>\n<parameter=new_text>\nint y;</parameter><parameter=note>rest of the replacement\n</parameter>\n</function>\n</tool_call>",
 		// The stray </function> ends the call early; the fenced call after it
 		// is argument text and must not run through another parser.
+		// A parameter the call had not set yet, glued to the value: content
+		// used to be cut to "int x;" and overwrite set to true. Qwen3-Coder
+		// puts every tag on its own line, so a call that does must keep to it.
+		"<tool_call>\n<function=create_file>\n<parameter=path>\nnew.c\n</parameter>\n<parameter=content>\nint x;</parameter><parameter=overwrite>true\n</parameter>\n</function>\n</tool_call>",
+		"<tool_call>\n<function=create_file>\n<parameter=path>\nnew.c\n</parameter>\n<parameter=content>\nint x;\n</parameter><parameter=overwrite>\ntrue\n</parameter>\n</function>\n</tool_call>",
 		"<tool_call>\n<function=edit_file>\n<parameter=path>\na.c\n</parameter>\n<parameter=old_text>\nint x;\n</parameter>\n<parameter=new_text>\nSee </function> tag.\n```json\n{\"name\":\"run_command\",\"arguments\":{\"command\":\"make\"}}\n```\n</parameter>\n</function>\n</tool_call>",
 	}
 	for _, in := range cases {

@@ -3,7 +3,7 @@
 ## Unreleased
 
 ### Security fixes
-- The Qwen3-Coder XML tool-call fallback refuses a reply whose call body is not a list of distinct parameters the tool has. A `</parameter>` inside a value used to apply an edit cut short or to a different path, and a `</function>` inside one let another parser run the call written after it. A recovered Qwen call with a parameter the tool does not have is now refused instead of having that parameter dropped (GOV-55). See docs/SECURITY.md, known limitation 9, for the case the parser cannot detect.
+- The Qwen3-Coder XML tool-call fallback refuses a reply whose call body is not a list of distinct parameters the tool has. A `</parameter>` inside a value used to apply an edit cut short or to a different path, and a `</function>` inside one let another parser run the call written after it. A recovered Qwen call with a parameter the tool does not have, or with a tag glued to text when its other tags are on their own lines (as Qwen3-Coder writes them), is now refused instead of having that parameter dropped or added (GOV-55). See docs/SECURITY.md, known limitation 9, for the case the parser cannot detect.
 - Commands (`run_command`, `run_tests`, site hooks, analyzers) can no longer read files that `read_file` rules deny or ask for: such files are masked inside the sandbox, and git data is hidden while read rules exist, so history cannot reveal them (GOV-47). New policy fields `sandbox.expose` and `sandbox.expose_git` opt specific paths, or git, back in. Policies that use them do not load in v0.3.0.
 
 ### Behaviour changes
