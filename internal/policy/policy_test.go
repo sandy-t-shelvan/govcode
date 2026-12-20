@@ -37,6 +37,7 @@ func TestRejections(t *testing.T) {
 		"strict sandbox off": func(p *Policy) {
 			p.Trust = Trust{Enforce: "strict", ReleaseKeys: []string{"k"}, ReleaseManifest: "m", ModelKeys: []string{"k"}}
 			p.Model.Lock = "l"
+			p.Model.VerifyDigest = true
 			p.Sandbox.Mode = "off"
 		},
 	}
@@ -53,10 +54,29 @@ func TestStrictRequiresRootOwnedPolicy(t *testing.T) {
 	p := Dev(t.TempDir(), "/var/lib/govcode/x", "alice")
 	p.Trust = Trust{Enforce: "strict", ReleaseKeys: []string{"k"}, ReleaseManifest: "m", ModelKeys: []string{"k"}}
 	p.Model.Lock = "l"
+	p.Model.VerifyDigest = true
 	f := write(t, p)
 	os.Chmod(f, 0o666)
 	if _, _, err := Load(f); err == nil || !strings.Contains(err.Error(), "writable") {
 		t.Fatalf("world-writable strict policy accepted: %v", err)
+	}
+}
+
+func TestStrictOllamaRequiresDigestVerification(t *testing.T) {
+	p := Dev(t.TempDir(), "/var/lib/govcode/x", "alice")
+	p.Trust = Trust{Enforce: "strict", ReleaseKeys: []string{"k"}, ReleaseManifest: "m", ModelKeys: []string{"k"}}
+	p.Model.Lock = "l"
+	p.Sandbox.Mode = "required"
+	if _, err := p.validate(); err == nil || !strings.Contains(err.Error(), "model.verify_digest") {
+		t.Fatalf("strict Ollama without digest verification: %v", err)
+	}
+	p.Model.VerifyDigest = true
+	if _, err := p.validate(); err != nil {
+		t.Fatalf("strict Ollama with digest verification: %v", err)
+	}
+	p.Model.Backend, p.Model.VerifyDigest = "openai", false
+	if _, err := p.validate(); err != nil {
+		t.Fatalf("strict OpenAI-compatible backend: %v", err)
 	}
 }
 

@@ -43,6 +43,28 @@ func TestOllamaSendsNumCtxEveryRequest(t *testing.T) {
 	}
 }
 
+func TestDirectOllamaRefusesChatRedirect(t *testing.T) {
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		t.Error("redirected chat reached an unverified endpoint")
+		http.Error(w, "unexpected request", http.StatusInternalServerError)
+	}))
+	defer target.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL, http.StatusTemporaryRedirect)
+	}))
+	defer srv.Close()
+	o, err := NewDirectOllama(srv.URL, "model", Options{NumCtx: 4096})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.Chat(context.Background(), nil, nil); err == nil {
+		t.Error("chat accepted redirect")
+	}
+	if _, err := o.ChatStream(context.Background(), nil, nil, nil); err == nil {
+		t.Error("streaming chat accepted redirect")
+	}
+}
+
 func TestNumCtxRequired(t *testing.T) {
 	if _, err := NewOllama("http://127.0.0.1:11434", "m", Options{}); err == nil {
 		t.Error("ollama without num_ctx accepted")
