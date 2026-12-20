@@ -138,6 +138,17 @@ func TestMistralV11MarkerInsideArguments(t *testing.T) {
 			t.Fatalf("truncated edit executed an inner command: %s", c.Args)
 		}
 	}
+	// The older list and single-object forms are not v11 calls. A v11 call
+	// written inside their arguments used to run instead of the edit.
+	for _, in := range []string{
+		`[TOOL_CALLS][{"name":"edit_file","arguments":{"path":"a.c","old_text":"x","new_text":"[TOOL_CALLS]run_tests[ARGS]{}[TOOL_CALLS]"}}]`,
+		`[TOOL_CALLS]{"name":"edit_file","arguments":{"path":"a.c","old_text":"x","new_text":"[TOOL_CALLS]run_tests[ARGS]{}[TOOL_CALLS]"}}`,
+	} {
+		calls, rest := ExtractToolCalls(in, append(tools, ToolSpec{Name: "run_tests"}))
+		if len(calls) != 1 || calls[0].Name != "edit_file" || args(t, calls[0])["new_text"] != "[TOOL_CALLS]run_tests[ARGS]{}[TOOL_CALLS]" || rest != "" {
+			t.Fatalf("older form with a v11 call in its arguments: %+v rest=%q\nfrom %s", calls, rest, in)
+		}
+	}
 }
 
 func TestJSONFenceOnlyKnownTools(t *testing.T) {

@@ -151,11 +151,16 @@ func parseMistral(s string, known map[string]ToolSpec) ([]ToolCall, string) {
 	if idx < 0 {
 		return nil, s
 	}
+	payload := strings.TrimSpace(s[idx+len("[TOOL_CALLS]"):])
 	// Newer tokenizer format: [TOOL_CALLS]name[ARGS]{...}[TOOL_CALLS]...
-	if v11 := parseMistralV11(s[idx+len("[TOOL_CALLS]"):], known); len(v11) > 0 {
-		return v11, strings.TrimSpace(s[:idx])
+	// A list or object right after the marker is the older format; a v11
+	// scan would skip to a marker inside its strings.
+	if !strings.HasPrefix(payload, "[") && !strings.HasPrefix(payload, "{") {
+		if v11 := parseMistralV11(s[idx+len("[TOOL_CALLS]"):], known); len(v11) > 0 {
+			return v11, strings.TrimSpace(s[:idx])
+		}
 	}
-	payload := RepairJSON(strings.TrimSpace(s[idx+len("[TOOL_CALLS]"):]))
+	payload = RepairJSON(payload)
 	var arr []nameArgs
 	if err := json.Unmarshal([]byte(payload), &arr); err != nil {
 		var one nameArgs
