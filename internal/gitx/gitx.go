@@ -163,11 +163,55 @@ func (r *Repo) DiffText(base, head string) (string, error) {
 // cannot read them, so a marking or secret inside would pass DiffText's
 // scans.
 func (r *Repo) BinaryPaths(base, head string) ([]string, error) {
+	var bins []string
+	err := r.changedBlobs(base, head, func(path, blob string) {
+		if strings.IndexByte(blob, 0) >= 0 {
+			bins = append(bins, path)
+		}
+	})
+	return bins, err
+}
+
+// FilteredPaths lists which of paths have a git filter attribute in the
+// worktree wt, as "path (filter name)". git add runs a clean filter
+// (git-lfs, git-crypt, or any the host has configured) on such files, so
+// the commit holds a pointer or ciphertext the proposal scans cannot read,
+// and the real bytes return at checkout (GOV-67). git itself is asked,
+// with the attributes git add used: every .gitattributes in the worktree,
+// macros, info/attributes and core.attributesFile.
+func FilteredPaths(wt string, paths []string) ([]string, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	cmd := exec.Command("git", "check-attr", "-z", "--stdin", "filter")
+	cmd.Dir = wt
+	cmd.Env = append(cmd.Environ(), "GIT_TERMINAL_PROMPT=0", "GIT_OPTIONAL_LOCKS=0")
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	var out, errb bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errb
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git check-attr filter: %v: %s", err, strings.TrimSpace(errb.String()))
+	}
+	f := strings.Split(out.String(), "\x00") // path, "filter", value, ...
+	if len(f)/3 != len(paths) {
+		return nil, fmt.Errorf("git check-attr filter: %d answers for %d paths", len(f)/3, len(paths))
+	}
+	var filtered []string
+	for i := 0; i+2 < len(f); i += 3 {
+		if v := f[i+2]; v != "unspecified" && v != "unset" {
+			filtered = append(filtered, f[i]+" (filter "+v+")")
+		}
+	}
+	return filtered, nil
+}
+
+// changedBlobs calls fn with the path and new content of every file that
+// head adds or changes relative to base.
+func (r *Repo) changedBlobs(base, head string, fn func(path, blob string)) error {
 	out, err := r.Git("diff", "--raw", "-z", "--no-renames", "--no-abbrev", base, head)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	var bins []string
 	f := strings.Split(out, "\x00")
 	for i := 0; i+1 < len(f); i += 2 {
 		meta := strings.Fields(f[i]) // ":<old mode> <new mode> <old sha> <new sha> <status>"
@@ -176,13 +220,11 @@ func (r *Repo) BinaryPaths(base, head string) ([]string, error) {
 		}
 		blob, err := r.Git("cat-file", "blob", meta[3])
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if strings.IndexByte(blob, 0) >= 0 {
-			bins = append(bins, f[i+1])
-		}
+		fn(f[i+1], blob)
 	}
-	return bins, nil
+	return nil
 }
 
 func (r *Repo) DiffStat(base, head string) (string, error) {

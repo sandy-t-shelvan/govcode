@@ -167,6 +167,40 @@ func TestAddedLinesKeepsPlusPlusContent(t *testing.T) {
 	}
 }
 
+// A model-written .gitattributes with a filter would make git add store a
+// pointer or ciphertext for matching files, hiding them from the scans.
+func TestRunGitattributesFilterIsBlocked(t *testing.T) {
+	for _, c := range []struct {
+		attrs, editFile, want string
+	}{
+		// the filter reaches a file this proposal changes, through a macro
+		{"[attr]m filter=lfs\ncfg.c m\n", "cfg.c", "a git filter applies, so the committed content cannot be scanned: cfg.c (filter lfs)"},
+		// the filter reaches only a file this proposal leaves alone
+		{"Makefile filter=lfs\n", "", "changes git attributes while a git filter applies to 1 tracked file(s), for example Makefile (filter lfs)"},
+		{"*.c text eol=lf\n", "cfg.c", ""},
+	} {
+		a := world(t)
+		args, _ := json.Marshal(map[string]any{"path": ".gitattributes", "content": c.attrs})
+		rs := []llm.Response{{ToolCalls: []llm.ToolCall{{Name: "create_file", Args: args, Source: llm.SourceNative}}}}
+		if c.editFile != "" {
+			editArgs, _ := json.Marshal(map[string]any{"path": c.editFile, "old_text": "int port = 1;", "new_text": "int port = 2;"})
+			rs = append(rs, llm.Response{ToolCalls: []llm.ToolCall{{Name: "edit_file", Args: editArgs, Source: llm.SourceNative}}})
+		}
+		rs = append(rs,
+			llm.Response{ToolCalls: []llm.ToolCall{{Name: "run_tests", Args: json.RawMessage(`{}`), Source: llm.SourceNative}}},
+			llm.Response{ToolCalls: []llm.ToolCall{{Name: "finish", Args: json.RawMessage(`{"summary":"done"}`), Source: llm.SourceNative}}})
+		p, err := a.Run(context.Background(), RunOptions{Task: "add attributes", Backend: &llm.Scripted{Responses: rs}})
+		if err != nil || p == nil {
+			t.Fatalf("%q: %v %v", c.attrs, p, err)
+		}
+		joined := strings.Join(p.Blocked, "\n")
+		if c.want == "" && p.Status == proposal.StatusBlocked || c.want != "" && (p.Status != proposal.StatusBlocked || !strings.Contains(joined, c.want)) {
+			t.Fatalf("%q: status %s blocked %v", c.attrs, p.Status, p.Blocked)
+		}
+	}
+}
+
+// pointer or ciphertext for matching files, hiding them from the scans.
 func TestRunWithSecretIsBlocked(t *testing.T) {
 	a := world(t)
 	p, err := a.Run(context.Background(), RunOptions{Task: "add the db password", Backend: edit(`int port = 1;

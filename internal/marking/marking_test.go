@@ -115,3 +115,26 @@ func FuzzScan(f *testing.F) {
 		}
 	})
 }
+
+// Classic Mac files end lines with a lone CR. Banner lines and portion
+// marks match only at a line start, so a CR must count as one (GOV-68).
+func TestScanTreatsLoneCRAsLineBreak(t *testing.T) {
+	for _, text := range []string{
+		"int x;\rTOP SECRET\rint y;",
+		"int x;\r// (TS//SI) payload\rint y;",
+		"@@ -1 +1,2 @@\n+int x;\r(TS) payload\r",
+		"int x;\u2028TOP SECRET\u2029int y;",
+		"int x;\u0085(TS) payload\vint y;",
+	} {
+		if fs := Above(text, S); len(fs) != 1 || fs[0].Level != TS {
+			t.Errorf("Above(%q) = %+v", text, fs)
+		}
+	}
+	// LF and CRLF text keeps its line numbers.
+	if fs := Scan("a\r\nSECRET\r\nb\nTOP SECRET\n"); len(fs) != 2 || fs[0].Line != 2 || fs[1].Line != 4 {
+		t.Errorf("line numbers: %+v", fs)
+	}
+	if fs := Scan("the secret\rsauce is top secret stuff\r"); len(fs) != 0 {
+		t.Errorf("false positive: %+v", fs)
+	}
+}

@@ -4,9 +4,12 @@
 
 ### Security fixes
 - A tool call recovered from the model's text, instead of the server's structured tool-call field, runs only after a human approves it, whatever the permission rules allow. Qwen3-Coder's XML format has no escaping, so markup inside an argument could run a second allowlisted command or set `overwrite` on a `create_file` (GOV-64).
+- The spillage guard treats a lone carriage return, and the other Unicode line separators, as a line break. A bare banner line or a portion mark after one was not at a line start, so `read_file`, `search`, edit diffs and the proposal scan missed it in files with classic Mac line endings (GOV-68).
+- A proposal is `blocked` when a git filter attribute applies to a file it changes, or when it changes a `.gitattributes` file while a filter applies to any tracked file. `git add` runs a clean filter (git-lfs, git-crypt) on such files, so the commit held a pointer or ciphertext that the spillage and secret scans could not read (GOV-67).
 
 ### Behaviour changes
 - Text-recovered tool calls prompt the user (CLI and VS Code), and a run with nobody attached refuses them and asks the model again. A server that sends structured tool calls is not affected; `parsed=fallback-*` in `govcode eval` shows when a server does not (GOV-64).
+- In a repository that already uses git filters (for example Git LFS), proposals that change filtered files or any `.gitattributes` are blocked; make those changes outside govcode (GOV-67).
 
 ## 0.4.0 (2026-12-20)
 

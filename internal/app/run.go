@@ -378,6 +378,34 @@ func (a *App) execute(ctx context.Context, o RunOptions, st *runstate.State, bac
 		blocked = append(blocked, "binary content cannot be scanned for markings or secrets: "+f)
 		sess.Record("binary_blocked", map[string]any{"proposal": id, "file": f})
 	}
+	filtered, err := gitx.FilteredPaths(wt, files)
+	if err != nil {
+		return nil, err
+	}
+	for _, f := range filtered {
+		blocked = append(blocked, "a git filter applies, so the committed content cannot be scanned: "+f)
+		sess.Record("git_filter_blocked", map[string]any{"proposal": id, "file": f})
+	}
+	// A changed attributes file can also put a filter on files this
+	// proposal does not touch, hiding what later changes to them commit.
+	for _, f := range files {
+		if !strings.EqualFold(filepath.Base(f), ".gitattributes") {
+			continue
+		}
+		tracked, err := gitx.Git(wt, "ls-files", "-z")
+		if err != nil {
+			return nil, err
+		}
+		others, err := gitx.FilteredPaths(wt, strings.Split(strings.TrimRight(tracked, "\x00"), "\x00"))
+		if err != nil {
+			return nil, err
+		}
+		if len(others) > len(filtered) {
+			blocked = append(blocked, fmt.Sprintf("changes git attributes while a git filter applies to %d tracked file(s), for example %s", len(others), others[0]))
+			sess.Record("git_filter_blocked", map[string]any{"proposal": id, "file": f, "filtered_files": len(others)})
+		}
+		break
+	}
 	if maxLevel != marking.Unknown {
 		if fs := marking.Above(addedLines(scanDiff), maxLevel); len(fs) > 0 {
 			blocked = append(blocked, fmt.Sprintf("spillage: %d added line(s) marked %s, above repository level %s", len(fs), marking.Highest(fs), maxLevel))
