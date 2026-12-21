@@ -66,6 +66,7 @@ func TestStrictOllamaRequiresDigestVerification(t *testing.T) {
 	p := Dev(t.TempDir(), "/var/lib/govcode/x", "alice")
 	p.Trust = Trust{Enforce: "strict", ReleaseKeys: []string{"k"}, ReleaseManifest: "m", ModelKeys: []string{"k"}}
 	p.Model.Lock = "l"
+	p.Model.Backend = "ollama"
 	p.Sandbox.Mode = "required"
 	if _, err := p.validate(); err == nil || !strings.Contains(err.Error(), "model.verify_digest") {
 		t.Fatalf("strict Ollama without digest verification: %v", err)

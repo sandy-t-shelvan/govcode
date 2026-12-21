@@ -85,7 +85,7 @@ func TestOllamaUsesVerifiedModelLock(t *testing.T) {
 			}
 			a, checks, err := openWorld(t, func(p *policy.Policy) {
 				p.Model.Lock, p.Model.ID, p.Model.ServedName = lock, "fixture", ""
-				p.Model.Endpoint, p.Model.VerifyDigest = srv.URL, true
+				p.Model.Backend, p.Model.Endpoint, p.Model.VerifyDigest = "ollama", srv.URL, true
 				p.Trust.ModelKeys = []string{base + ".pub"}
 				if tc.change != nil {
 					tc.change(t, p)
