@@ -134,6 +134,16 @@ func TestRecoveredCallsNeedApproval(t *testing.T) {
 		if len(ap.asked) != 0 || len(env.Changed) != 0 {
 			t.Fatalf("marked call reached the reviewer or ran: %q %v", ap.asked, env.Changed)
 		}
+		// A marking inside a list argument is found as well.
+		ap2 := &approver{ok: true}
+		env2 := fixture(t)
+		env2.Approver = ap2
+		if err := env2.ApproveRecovered("update_plan", map[string]any{"steps": []any{"read sum.c", "TOP SECRET//SI"}}, llm.SourceQwenXML); err == nil || len(ap2.asked) != 0 {
+			t.Fatalf("marked list item reached the reviewer: %v %q", err, ap2.asked)
+		}
+		if err := env2.ApproveRecovered("update_plan", map[string]any{"steps": []any{"read sum.c", "fix it"}}, llm.SourceQwenXML); err != nil || len(ap2.asked) != 1 {
+			t.Fatalf("clean list was not shown: %v %q", err, ap2.asked)
+		}
 	})
 
 	t.Run("reviewer approves", func(t *testing.T) {

@@ -121,12 +121,14 @@ func (e *Env) ApproveRecovered(tool string, args map[string]any, source string) 
 	if e.EvalAllowRecovered {
 		return nil
 	}
-	// The prompt and the audit log show the arguments, so each value passes
-	// the spillage guard first, as text (a banner inside JSON would sit
-	// behind an escaped newline).
+	// The prompt and the audit log show the arguments, so every string in
+	// them, nested ones too, passes the spillage guard first, as text (a
+	// banner inside JSON would sit behind an escaped newline).
 	for _, k := range sortedKeys(args) {
-		if v, ok := args[k].(string); ok && e.spill("recovered "+tool+" call, argument "+k, v) {
-			return fmt.Errorf("this %s call was written as text and its %s argument contains a classification marking above this repository's level (%s); it was not shown for approval", tool, k, e.MaxLevel)
+		for _, v := range append(leafStrings(args[k]), k) {
+			if e.spill("recovered "+tool+" call, argument "+clip(k, 60), v) {
+				return fmt.Errorf("this %s call was written as text and one of its arguments contains a classification marking above this repository's level (%s); it was not shown for approval", tool, e.MaxLevel)
+			}
 		}
 	}
 	shown, _ := json.Marshal(args)
@@ -149,6 +151,29 @@ func (e *Env) ApproveRecovered(tool string, args map[string]any, source string) 
 		return fmt.Errorf("the human reviewer denied this %s call, which was written as text. Send tool calls in the structured tool-call field", tool)
 	}
 	return fmt.Errorf("this %s call was written as text, not sent in the structured tool-call field, and no human is attached to approve it. Send the call again as a structured tool call", tool)
+}
+
+// leafStrings returns every string inside a decoded JSON value, keys included.
+func leafStrings(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case []any:
+		var out []string
+		for _, e := range x {
+			out = append(out, leafStrings(e)...)
+		}
+		return out
+	case []string:
+		return x
+	case map[string]any:
+		var out []string
+		for _, k := range sortedKeys(x) {
+			out = append(append(out, k), leafStrings(x[k])...)
+		}
+		return out
+	}
+	return nil
 }
 
 func sortedKeys(m map[string]any) []string {
