@@ -9,7 +9,7 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | | GOV-49 verify signed model lock at startup | Done: vLLM and llama.cpp launcher verification and Ollama preflight ([PR #44](https://github.com/sandy-t-shelvan/govcode/pull/44)). |
 | | GOV-10 10-task eval | Done, go ([PR #34](https://github.com/sandy-t-shelvan/govcode/pull/34)): Devstral-Small-2507 Q4_K_M on GPU via llama.cpp passed 27/30 tasks over three seeds with 100% valid tool calls (501 of 501). The same weights on Ollama passed 22/30, a marginal go ([EVAL.md](EVAL.md#devstral-small-2507-q4_k_m-on-gpu-llamacpp-gov-10)) |
 | | GOV-50 Devstral Ollama sampler gap | Closed: samplers ruled out (llama.cpp `top_p`/`min_p` on Ollama scored 0/6, same as control; [EVAL.md](EVAL.md#ollama-sampler-follow-up-gov-50)). Deploy Devstral on llama.cpp or vLLM, not Ollama |
-| | GOV-60 llama.cpp or vLLM by default, Ollama optional | To do: systemd unit behind the verified launcher, RPM and DEPLOYMENT.md |
+| | GOV-60 llama.cpp or vLLM by default, Ollama optional | Done: `govcode-llamacpp.service` starts through the verified launcher and ships in the RPM; DEPLOYMENT.md and the example policy lead with llama.cpp. **Not yet started under systemd with a real `llama-server`** |
 | | GOV-59 local model check and short CLI demonstration | In progress |
 | | GOV-40 real local model, air-gapped (CPU) | Done: Granite-3.3-8B on CPU in a loopback-only namespace scored 3/10 tasks with 97% valid tool calls; 5 real-model bugs fixed (see EVAL.md). Not a Devstral result |
 | GOV-2 Agent loop on legacy code | (phase 1–5 PR) | Done |

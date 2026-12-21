@@ -126,7 +126,7 @@ internal/modelpin     model lock verification, served-model digest check
 internal/supply       SBOM / AI-BOM (CycloneDX 1.6), release manifest, no-network test
 internal/eval         10-task legacy eval harness
 models/               signed model lock (pinned revisions + SHA-256)
-deploy/               Ollama Modelfiles (explicit num_ctx), systemd unit, vLLM/llama.cpp launchers, example policy
+deploy/               vLLM/llama.cpp launchers, systemd units (llama.cpp, Ollama), Ollama Modelfiles, example policy
 eval/tasks/           C, C++, Ada, COBOL tasks with hidden checkers
 scripts/              stage-models.sh (low side), build-release.sh, e2e/
 ```

@@ -1,0 +1,37 @@
+# systemd unit: llama.cpp llama-server (tag b12447) behind the verified
+# launcher, loopback only. deploy/llamacpp/serve.sh checks the signed model
+# lock and every pinned file before it starts the server, and refuses to
+# serve if the lock, its signature or the trusted key is missing or changed.
+# Install: /etc/systemd/system/govcode-llamacpp.service (the RPM installs it
+# under /usr/lib/systemd/system, not enabled).
+# Site settings go in /etc/govcode/llamacpp.env (root-owned), for example:
+#   GOVCODE_MODEL_DIR=/opt/govcode/models
+#   GOVCODE_LLAMACPP_TUNING=--gpu-layers 99
+[Unit]
+Description=llama.cpp model server (govcode, air-gapped, signed lock verified at start)
+After=network.target
+
+[Service]
+DynamicUser=yes
+Environment=GOVCODE_MODEL_DIR=/opt/govcode/models
+Environment=GOVCODE_MODEL_ID=devstral-small-24b
+Environment=GOVCODE_MODEL_KEY=/etc/govcode/trust/models.pub
+Environment=GOVCODE_LLAMACPP_TUNING=
+Environment=HTTPS_PROXY=
+Environment=HTTP_PROXY=
+EnvironmentFile=-/etc/govcode/llamacpp.env
+# The launcher binds 127.0.0.1:8080 and accepts only --gpu-layers and
+# --threads as tuning; paths, template, context and binding come from the
+# verified lock.
+ExecStart=/usr/share/govcode/deploy/llamacpp/serve.sh ${GOVCODE_MODEL_DIR} ${GOVCODE_MODEL_ID} $GOVCODE_LLAMACPP_TUNING
+# Defense in depth: the service may only talk to loopback.
+IPAddressDeny=any
+IPAddressAllow=localhost
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

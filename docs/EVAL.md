@@ -159,7 +159,7 @@ What it shows:
 
 ## Devstral-Small-2507 Q4_K_M on GPU, Ollama (GOV-10)
 
-This is the same GGUF as the llama.cpp runs above, served by Ollama, which is the default backend in `deploy/policy.example.json`. It was staged with `scripts/stage-models.sh`: imported with `deploy/ollama/Modelfile.devstral-small-24b`, and its manifest digest is pinned in the lock.
+This is the same GGUF as the llama.cpp runs above, served by Ollama, which was the default backend in `deploy/policy.example.json` until GOV-60 made it llama.cpp. It was staged with `scripts/stage-models.sh`: imported with `deploy/ollama/Modelfile.devstral-small-24b`, and its manifest digest is pinned in the lock.
 
 | | |
 |---|---|
