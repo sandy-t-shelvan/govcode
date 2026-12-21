@@ -64,7 +64,7 @@ govcode keygen --register && govcode verify
 ```
 
 ```bash
-ollama create govcode-devstral:24b-q4km -f deploy/ollama/Modelfile.devstral-small-24b
+deploy/llamacpp/serve.sh /path/to/staged/models devstral-small-24b   # llama.cpp on 127.0.0.1:8080, after the signed lock verifies
 ```
 
 ```bash

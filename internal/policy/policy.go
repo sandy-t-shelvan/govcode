@@ -445,14 +445,15 @@ func (p *Policy) CheckRepo(repoRoot string) error {
 	return nil
 }
 
-// Dev returns a development policy for `govcode init`.
+// Dev returns a development policy for `govcode init`. The model server is
+// llama.cpp as deploy/llamacpp/serve.sh starts it (GOV-60).
 func Dev(repoRoot, stateDir, user string) *Policy {
 	return &Policy{
 		Schema: Schema, Classification: "UNCLASSIFIED//DEVELOPMENT", RepoRoot: repoRoot, StateDir: stateDir,
 		TargetBranch: "main", Sensitive: false, TwoPersonRule: false, Approvers: []string{user},
 		MaxTurns: 40,
-		Model: Model{Backend: "ollama", Endpoint: "http://127.0.0.1:11434", ID: "devstral-small-24b",
-			ServedName: "govcode-devstral:24b-q4km", NumCtx: 32768, MaxTokens: 4096, Temperature: 0.15},
+		Model: Model{Backend: "openai", Endpoint: "http://127.0.0.1:8080/v1", ID: "devstral-small-24b",
+			ServedName: "devstral-small-24b", NumCtx: 32768, MaxTokens: 4096, Temperature: 0.15},
 		Tests:    Tests{Command: "make test", TimeoutSeconds: 600, RequirePass: true},
 		Commands: Commands{Allowlist: []string{"make", "cmake --build", "gcc", "g++", "cc", "gnatmake", "gprbuild", "cobc", "gfortran", "git status", "git diff", "git log"}, PromptForOthers: true},
 		Sandbox:  Sandbox{Mode: "best-effort"},

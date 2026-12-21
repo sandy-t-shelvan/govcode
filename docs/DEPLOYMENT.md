@@ -126,6 +126,8 @@ GOVCODE_MODEL_ID=devstral-small-24b
 GOVCODE_LLAMACPP_TUNING=--gpu-layers 99
 ```
 
+Port 8080 on loopback must be free: the launcher does not take another port, and the unit fails with `couldn't bind HTTP server socket` if another server holds it. `llama-server` has no API key, so any local user or process on the host can query the model on that port; keep other users off the model host, as for Ollama.
+
 The model directory and the key must be readable by other users, and writable only by administrators. For a GPU, the dynamic user needs access to the device nodes; where they are restricted to a group, add `SupplementaryGroups=video render` in a drop-in.
 
 In the policy, set `model.backend` to `openai` and `model.endpoint` to `http://127.0.0.1:8080/v1`, as `deploy/policy.example.json` does, and leave the Ollama-only `model.verify_digest` off. This policy setting does not affect the launcher signature check.

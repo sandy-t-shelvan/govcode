@@ -266,8 +266,40 @@ Getting it to run found two problems, both fixed in GOV-9:
 - **The launcher could not load the pinned weights.** `serve.sh` forced `--config-format mistral --load-format mistral`. That format reads `consolidated*.safetensors`, but the lock pins the Hugging Face-format shards, so vLLM reported "Cannot find any model weights". The launcher now keeps only `--tokenizer-mode mistral`.
 - **The serving host needs `gcc` and the Python headers.** Triton compiles a small CUDA shim at startup and fails with `Python.h: No such file or directory` without them. See [DEPLOYMENT.md](DEPLOYMENT.md).
 
+## Devstral-Small-2507 Q4_K_M on CPU, llama.cpp through the systemd unit (GOV-59)
+
+One seed, on a host with no GPU. The point was to start the model the way a site does, through `govcode-llamacpp.service`, and to see that a CPU-only host is usable; it is not a fourth sample of the scores above.
+
+| | |
+|---|---|
+| Weights and template | as pinned in the lock: `Devstral-Small-2507-Q4_K_M.gguf` sha256 `1bcc2b1b…7c1796`, template sha256 `039a4710…8c13b1`, both checked by the launcher at start |
+| Lock signature | a throwaway test key. This was a test staging, not GOV-9's production staging: no malware scan is recorded in the lock |
+| Server | llama.cpp `b12447` (`a06044b9`), CPU build with the flags `scripts/stage-models.sh` uses, started by `govcode-llamacpp.service` with `GOVCODE_LLAMACPP_TUNING=--threads 32`; launcher arguments `-c 32768 -np 1 --jinja --chat-template-file …` |
+| Host | Azure D64as_v6 (AMD EPYC 9V74, 64 vCPU, 256 GB RAM), Ubuntu 24.04, systemd 255, shared with other model servers |
+| govcode | main at `2a862a5` (after v0.4.0, with GOV-60, GOV-64, GOV-67 and GOV-68) |
+| Command | `govcode eval -backend openai -endpoint http://127.0.0.1:8080/v1 -model devstral-small-24b -num-ctx 32768 -temperature 0.15 -seed 42` |
+
+**9/10 passed. 100% valid tool calls (151 of 151), all parsed natively, no turn without a tool call. 75% executed without error (113 of 151).** The whole run took 2,082 s (35 minutes): about 9.5 output tokens per second and about 50 prompt tokens per second, so a task took between 73 s and 7 minutes.
+
+| Task | Pass | Turns | Exec errors | Seconds |
+|---|---|---|---|---|
+| 06-ada-constraint-error | yes | 16 | 3 | 164 |
+| 07-ada-missing-body | yes | 8 | 0 | 73 |
+| 08-cobol-pic-truncation | **no** (max turns) | 30 | 27 | 431 |
+| 09-cobol-perform-varying | yes | 15 | 4 | 217 |
+| 10-c-rename-across-files | yes | 21 | 3 | 276 |
+
+Tasks 01 to 05 passed with one execution error between them. In 08 the model sent the same `edit_file` 27 times with the wrong leading whitespace for COBOL's fixed columns; govcode refused each one ("old_text not found … check spaces vs tabs and column positions"), and the model did not re-read the file. Task 08 passed on some seeds and failed on others in the GPU runs above, so this is the model, not the CPU.
+
+What the run showed about the deployment:
+
+- **The unit works with a real server.** It ran as a dynamic unprivileged user, listened on `127.0.0.1:8080` only, and started only after the launcher verified the lock. With one character of the lock changed, the signature removed, the trusted key removed, or one byte added to the template, the unit failed and no server process started.
+- **Port 8080 must be free.** Another server already held it on this host, and the unit failed with `couldn't bind HTTP server socket`. For this test only, the unit ran with a `PrivateNetwork=yes` drop-in and govcode ran inside that network namespace. That is not a deployment setting: govcode has to reach the port.
+- **Every call was structured.** Since GOV-64 a call written as text waits for a human, so this is what a headless run needs. `govcode model smoke` reported `parsed=native`.
+- **`govcode init` still wrote an Ollama policy.** Three fields had to be edited by hand to use llama.cpp. The development policy now matches `deploy/policy.example.json`.
+
 ## Still to measure
 
 - Qwen3-Coder-30B-A3B. It is CN-origin and runs only where the AO has granted an exception, so it was not run.
 - Why Ollama scores below llama.cpp on the same GGUF. Matching the tested prompt rendering did not explain the gap, and matching `top_p` and `min_p` did not recover tasks 04 and 09.
-- An air-gapped GPU run on the RHEL target host (GOV-39).
+- An air-gapped GPU run on the RHEL target host (GOV-39), and the llama.cpp unit under SELinux enforcing.
