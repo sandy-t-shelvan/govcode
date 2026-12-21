@@ -368,6 +368,15 @@ func (a *Agent) execute(ctx context.Context, c *llm.ToolCall, specs map[string]l
 	}
 	tool, _ := a.Tools.Get(c.Name)
 	a.logf("  → %s %s\n", c.Name, brief(args))
+	if c.Source != "" && c.Source != llm.SourceNative && a.Tools.Env != nil {
+		if err := a.Tools.Env.ApproveRecovered(c.Name, string(c.Args), c.Source); err != nil {
+			m.ExecError++
+			msg := "Error: " + err.Error()
+			a.Rec.Record("tool_result", map[string]any{"call_id": c.ID, "tool": c.Name, "args": args, "error": msg})
+			a.logf("    %s\n", firstLine(msg))
+			return msg, false
+		}
+	}
 	out, err := tool.Run(ctx, args)
 	if err != nil {
 		if errors.Is(err, context.Canceled) {

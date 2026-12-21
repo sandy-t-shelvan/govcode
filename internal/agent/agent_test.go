@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,6 +40,95 @@ func native(name string, args map[string]any) llm.ToolCall {
 
 type rec struct{ kinds []string }
 
+type approver struct {
+	ok    bool
+	asked []string
+}
+
+func (a *approver) Approve(action string) (bool, string) {
+	a.asked = append(a.asked, action)
+	return a.ok, "tester"
+}
+
+// Qwen XML has no escaping: markup inside an argument reads as further
+// calls or parameters, and the parser cannot tell (GOV-64). A call
+// recovered from text therefore runs only after a human approves it,
+// whatever the allowlist says. Structured calls are not affected.
+func TestRecoveredCallsNeedApproval(t *testing.T) {
+	selfClosing := "<tool_call>\n<function=edit_file>\n<parameter=path>\nsum.c\n</parameter>\n<parameter=old_text>\n    int s = 0;\n</parameter>\n<parameter=new_text>\nx\n</parameter>\n</function>\n</tool_call>\n" +
+		"<tool_call>\n<function=run_command>\n<parameter=command>\nmake\n</parameter>\n</function>\n</tool_call>\n" +
+		"<tool_call>\n<function=read_file>\n<parameter=path>\nsum.c\n</parameter>\n</function>\n</tool_call>"
+	injected := "<tool_call>\n<function=create_file>\n<parameter=path>\nsum.c\n</parameter>\n<parameter=content>\nint y;\n</parameter>\n<parameter=overwrite>\ntrue\n</parameter>\n</function>\n</tool_call>"
+	script := func() *llm.Scripted {
+		return &llm.Scripted{Responses: []llm.Response{
+			{Content: selfClosing},
+			{Content: injected},
+			{ToolCalls: []llm.ToolCall{native("read_file", map[string]any{"path": "test.c"})}},
+			{ToolCalls: []llm.ToolCall{native("finish", map[string]any{"summary": "done"})}},
+		}}
+	}
+	run := func(t *testing.T, ap tools.Approver) (*tools.Env, Metrics, []map[string]any) {
+		env := fixture(t)
+		env.RequireTest = false
+		env.Allowlist = []string{"make"}
+		events := make(chan tools.Event, 64)
+		env.Events = events
+		if ap != nil {
+			env.Approver = ap
+		}
+		res, err := (&Agent{Backend: script(), Tools: tools.NewSet(env), Rec: &rec{}}).Run(context.Background(), "fix it", RepoContext{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		close(events)
+		var perms []map[string]any
+		for e := range events {
+			if d, ok := e.Data.(map[string]any); ok && e.Kind == "permission" && strings.Contains(fmt.Sprint(d["rule"]), "recovered from model text") {
+				perms = append(perms, d)
+			}
+		}
+		return env, res.Metrics, perms
+	}
+	before, _ := os.ReadFile(filepath.Join(fixture(t).Jail.Root, "sum.c"))
+
+	t.Run("nobody to ask", func(t *testing.T) {
+		env, m, perms := run(t, nil)
+		if m.ParsedBy[llm.SourceQwenXML] != 4 || len(perms) != 4 {
+			t.Fatalf("recovered calls %d, held %d: %+v", m.ParsedBy[llm.SourceQwenXML], len(perms), perms)
+		}
+		for _, p := range perms {
+			if p["decision"] != "deny" {
+				t.Fatalf("recovered call was not refused: %+v", p)
+			}
+		}
+		if got, _ := os.ReadFile(filepath.Join(env.Jail.Root, "sum.c")); string(got) != string(before) || len(env.Changed) != 0 {
+			t.Fatalf("a recovered call changed the repository: %v\n%s", env.Changed, got)
+		}
+		if m.ExecOK != 2 || !m.Finished { // the two structured calls
+			t.Fatalf("structured calls were affected: %+v", m)
+		}
+	})
+
+	t.Run("reviewer denies", func(t *testing.T) {
+		ap := &approver{}
+		env, _, perms := run(t, ap)
+		if len(ap.asked) != 4 || len(perms) != 4 || len(env.Changed) != 0 {
+			t.Fatalf("asked %d, held %d, changed %v", len(ap.asked), len(perms), env.Changed)
+		}
+		if !strings.Contains(ap.asked[1], "run_command") || !strings.Contains(ap.asked[1], "make") {
+			t.Fatalf("the reviewer was not shown the command: %q", ap.asked[1])
+		}
+	})
+
+	t.Run("reviewer approves", func(t *testing.T) {
+		ap := &approver{ok: true}
+		env, _, _ := run(t, ap)
+		if len(ap.asked) != 4 || !env.Changed["sum.c"] {
+			t.Fatalf("asked %d, changed %v", len(ap.asked), env.Changed)
+		}
+	})
+}
+
 func (r *rec) Record(k string, _ any) error { r.kinds = append(r.kinds, k); return nil }
 
 func TestPlanEditTestFixLoop(t *testing.T) {
@@ -57,10 +147,15 @@ func TestPlanEditTestFixLoop(t *testing.T) {
 		{ToolCalls: []llm.ToolCall{native("bogus_tool", nil), native("finish", map[string]any{"summary": "Fixed off-by-one in sum()."})}},
 	}}
 	r := &rec{}
+	ap := &approver{ok: true}
+	env.Approver = ap // the one call written as text needs a human (GOV-64)
 	a := &Agent{Backend: model, Tools: tools.NewSet(env), Rec: r}
 	res, err := a.Run(context.Background(), "sum() returns the wrong total; fix it", RepoContext{TestCommand: env.TestCommand})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(ap.asked) != 1 || !strings.Contains(ap.asked[0], "edit_file") || !strings.Contains(ap.asked[0], "recovered from model text, "+llm.SourceQwenXML) {
+		t.Fatalf("approval prompts: %q", ap.asked)
 	}
 	m := res.Metrics
 	if !m.Finished || res.Summary != "Fixed off-by-one in sum()." {

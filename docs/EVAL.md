@@ -31,7 +31,7 @@ Start the model server as in [DEPLOYMENT.md](DEPLOYMENT.md), then run one smoke 
 govcode model smoke
 ```
 
-`parsed=native` means the server's tool template or parser is right. `parsed=fallback-*` means govcode recovered the call from text: it works, but fix the Modelfile `TEMPLATE` or the vLLM `--tool-call-parser`.
+`parsed=native` means the server's tool template or parser is right. `parsed=fallback-*` means govcode recovered the call from text: the eval runs it, but in a real run each such call waits for a human approval and a headless run refuses it (GOV-64), so fix the Modelfile `TEMPLATE` or the vLLM `--tool-call-parser`.
 
 Full eval against Ollama:
 

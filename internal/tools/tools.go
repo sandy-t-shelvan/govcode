@@ -41,6 +41,10 @@ type Env struct {
 	Allowlist   []string           // legacy command prefixes; folded into Perms
 	Perms       *permissions.Rules // allow/ask/deny rules; nil = built from Allowlist
 	Approver    Approver
+	// EvalAllowRecovered skips the approval for tool calls recovered from
+	// model text. Only the eval harness sets it: it measures the fallback
+	// parsers on scratch copies of the eval tasks, with nobody to ask.
+	EvalAllowRecovered bool
 	// MaxLevel is the repository's accredited classification. Content
 	// marked above it is withheld from the model and blocks proposals.
 	// The zero value is UNCLASSIFIED, the strictest setting, so an
@@ -104,6 +108,37 @@ func (e *Env) authorizePath(tool, requested, opened string) error {
 		}
 	}
 	return nil
+}
+
+// ApproveRecovered gates a tool call that was recovered from the model's
+// text instead of arriving in the server's structured tool-call field
+// (GOV-64). Some text formats have no escaping, so markup inside an
+// argument can read as another call or parameter, and the parser cannot
+// tell. Such a call runs only after a human approves it, whatever the
+// permission rules allow; with no approver attached it is refused.
+func (e *Env) ApproveRecovered(tool, args, source string) error {
+	if e.EvalAllowRecovered {
+		return nil
+	}
+	rule := "recovered from model text (" + source + ")"
+	ok, who := false, "policy"
+	if e.Approver == nil {
+		rule += " (no human approver is attached)"
+	} else {
+		ok, who = e.Approver.Approve(fmt.Sprintf("%s %s  [tool call recovered from model text, %s]", tool, args, source))
+	}
+	decision := permissions.Deny
+	if ok {
+		decision = permissions.Allow
+	}
+	e.emit("permission", map[string]any{"tool": tool, "subject": clip(args, 300), "decision": decision.String(), "rule": rule, "by": who})
+	if ok {
+		return nil
+	}
+	if who != "policy" {
+		return fmt.Errorf("the human reviewer denied this %s call, which was written as text. Send tool calls in the structured tool-call field", tool)
+	}
+	return fmt.Errorf("this %s call was written as text, not sent in the structured tool-call field, and no human is attached to approve it. Send the call again as a structured tool call", tool)
 }
 
 // authorize applies the permission rules to one action. It is called by

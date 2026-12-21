@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Security fixes
+- A tool call recovered from the model's text, instead of the server's structured tool-call field, runs only after a human approves it, whatever the permission rules allow. Qwen3-Coder's XML format has no escaping, so markup inside an argument could run a second allowlisted command or set `overwrite` on a `create_file` (GOV-64).
+
+### Behaviour changes
+- Text-recovered tool calls prompt the user (CLI and VS Code), and a run with nobody attached refuses them and asks the model again. A server that sends structured tool calls is not affected; `parsed=fallback-*` in `govcode eval` shows when a server does not (GOV-64).
+
 ## 0.4.0 (2026-12-20)
 
 Security release: fixes to the file tools, the proposal scans and the tool-call text fallback (GOV-51 to GOV-58, GOV-65, GOV-66), Go 1.27.5 (GOV-63), and model servers that verify the signed model lock before they start (GOV-49).
