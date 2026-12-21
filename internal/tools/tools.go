@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -41,6 +42,10 @@ type Env struct {
 	Allowlist   []string           // legacy command prefixes; folded into Perms
 	Perms       *permissions.Rules // allow/ask/deny rules; nil = built from Allowlist
 	Approver    Approver
+	// EvalAllowRecovered skips the approval for tool calls recovered from
+	// model text. Only the eval harness sets it: it measures the fallback
+	// parsers on scratch copies of the eval tasks, with nobody to ask.
+	EvalAllowRecovered bool
 	// MaxLevel is the repository's accredited classification. Content
 	// marked above it is withheld from the model and blocks proposals.
 	// The zero value is UNCLASSIFIED, the strictest setting, so an
@@ -104,6 +109,82 @@ func (e *Env) authorizePath(tool, requested, opened string) error {
 		}
 	}
 	return nil
+}
+
+// ApproveRecovered gates a tool call that was recovered from the model's
+// text instead of arriving in the server's structured tool-call field
+// (GOV-64). Some text formats have no escaping, so markup inside an
+// argument can read as another call or parameter, and the parser cannot
+// tell. Such a call runs only after a human approves it, whatever the
+// permission rules allow; with no approver attached it is refused.
+func (e *Env) ApproveRecovered(tool string, args map[string]any, source string) error {
+	if e.EvalAllowRecovered {
+		return nil
+	}
+	// The prompt and the audit log show the arguments, so every string in
+	// them, nested ones too, passes the spillage guard first, as text (a
+	// banner inside JSON would sit behind an escaped newline).
+	for _, k := range sortedKeys(args) {
+		for _, v := range append(leafStrings(args[k]), k) {
+			// The label goes to the audit log: no model-written text in it
+			// (tool is a known tool's name by now).
+			if e.spill("recovered "+tool+" call", v) {
+				return fmt.Errorf("this %s call was written as text and one of its arguments contains a classification marking above this repository's level (%s); it was not shown for approval", tool, e.MaxLevel)
+			}
+		}
+	}
+	shown, _ := json.Marshal(args)
+	rule := "recovered from model text (" + source + ")"
+	ok, who := false, "policy"
+	if e.Approver == nil {
+		rule += " (no human approver is attached)"
+	} else {
+		ok, who = e.Approver.Approve(fmt.Sprintf("%s %s  [tool call recovered from model text, %s]", tool, shown, source))
+	}
+	decision := permissions.Deny
+	if ok {
+		decision = permissions.Allow
+	}
+	e.emit("permission", map[string]any{"tool": tool, "subject": clip(string(shown), 300), "decision": decision.String(), "rule": rule, "by": who})
+	if ok {
+		return nil
+	}
+	if who != "policy" {
+		return fmt.Errorf("the human reviewer denied this %s call, which was written as text. Send tool calls in the structured tool-call field", tool)
+	}
+	return fmt.Errorf("this %s call was written as text, not sent in the structured tool-call field, and no human is attached to approve it. Send the call again as a structured tool call", tool)
+}
+
+// leafStrings returns every string inside a decoded JSON value, keys included.
+func leafStrings(v any) []string {
+	switch x := v.(type) {
+	case string:
+		return []string{x}
+	case []any:
+		var out []string
+		for _, e := range x {
+			out = append(out, leafStrings(e)...)
+		}
+		return out
+	case []string:
+		return x
+	case map[string]any:
+		var out []string
+		for _, k := range sortedKeys(x) {
+			out = append(append(out, k), leafStrings(x[k])...)
+		}
+		return out
+	}
+	return nil
+}
+
+func sortedKeys(m map[string]any) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 // authorize applies the permission rules to one action. It is called by

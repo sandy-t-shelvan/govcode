@@ -235,7 +235,7 @@ func runTask(ctx context.Context, cfg Config, t Task, rep *Report) (res TaskResu
 	}
 	allow := append([]string{"make", "gcc", "g++", "cc", "gnatmake", "gprbuild", "cobc", "gfortran", "ls", "cat", "grep"}, t.Allowlist...)
 	env := &tools.Env{Jail: jail, Runner: runner, TestCommand: t.TestCommand, TestTimeout: 3 * time.Minute,
-		Allowlist: allow, RequireTest: true}
+		Allowlist: allow, RequireTest: true, EvalAllowRecovered: true}
 	maxTurns := cfg.MaxTurns
 	if maxTurns == 0 {
 		maxTurns = 30
