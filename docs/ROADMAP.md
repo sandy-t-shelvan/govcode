@@ -5,10 +5,12 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | Epic | Story | Status |
 |---|---|---|
 | GOV-1 Local model pipeline | GOV-6 network guard, GOV-7 backends + num_ctx, GOV-8 tool-call recovery | Done |
-| | GOV-9 model staging | Code done; **staging run pending** (low-side host, about 80 GB) |
+| | GOV-9 model staging | Dry run done ([PR #35](https://github.com/sandy-t-shelvan/govcode/pull/35)): Devstral upstream weights staged and verified, and BF16 on vLLM passed 29/30 tasks with 100% valid tool calls ([EVAL.md](EVAL.md#devstral-small-2507-bf16-on-gpu-vllm-gov-9-staging)). **Production staging signed with the site's model-signing key is still pending** (a human step on the low-side host, about 80 GB) |
 | | GOV-49 verify signed model lock at startup | Done: vLLM and llama.cpp launcher verification and Ollama preflight ([PR #44](https://github.com/sandy-t-shelvan/govcode/pull/44)). |
-| | GOV-10 10-task eval | Harness done, scoring validated; **target-model run pending on GPU** |
+| | GOV-10 10-task eval | Done, go ([PR #34](https://github.com/sandy-t-shelvan/govcode/pull/34)): Devstral-Small-2507 Q4_K_M on GPU via llama.cpp passed 27/30 tasks over three seeds with 100% valid tool calls (501 of 501). The same weights on Ollama passed 22/30, a marginal go ([EVAL.md](EVAL.md#devstral-small-2507-q4_k_m-on-gpu-llamacpp-gov-10)) |
 | | GOV-50 Devstral Ollama sampler gap | Closed: samplers ruled out (llama.cpp `top_p`/`min_p` on Ollama scored 0/6, same as control; [EVAL.md](EVAL.md#ollama-sampler-follow-up-gov-50)). Deploy Devstral on llama.cpp or vLLM, not Ollama |
+| | GOV-60 llama.cpp or vLLM by default, Ollama optional | To do: systemd unit behind the verified launcher, RPM and DEPLOYMENT.md |
+| | GOV-59 local model check and short CLI demonstration | In progress |
 | | GOV-40 real local model, air-gapped (CPU) | Done: Granite-3.3-8B on CPU in a loopback-only namespace scored 3/10 tasks with 97% valid tool calls; 5 real-model bugs fixed (see EVAL.md). Not a Devstral result |
 | GOV-2 Agent loop on legacy code | (phase 1–5 PR) | Done |
 | | GOV-42 large-repository scale test | Done: on Linux 6.6.60 (81,798 files) every tool answers in under 1.6 s and a full run takes about 20 s. A broad search was 5× slower than git grep; it now streams (DEPLOYMENT.md, "Large repositories") |
@@ -17,6 +19,7 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | GOV-5 Approval and access control | (phase 1–5 PR) | Done; hardware signer GOV-31 |
 | | GOV-41 multi-user two-person e2e | Done: `scripts/e2e/two-person.sh` passes 33/33 with real OS users and now runs in CI on every PR. Its first run found a silent no-tool-call on non-streaming servers and a repository-swap fallback, both fixed |
 | GOV-11 SDLC and CI gates | GOV-15 CI gates, GOV-16 fuzzing, GOV-17 PR process | Done (PR #2). Fuzzing found 2 bugs; govulncheck found 36 vulnerabilities in Go 1.24.7, fixed by moving to 1.27.4 |
+| | GOV-63 Go 1.27.5, GOV-62 release v0.4.0 | Done (PRs [#49](https://github.com/sandy-t-shelvan/govcode/pull/49), [#53](https://github.com/sandy-t-shelvan/govcode/pull/53)): 1.27.5 fixes four standard-library vulnerabilities in 1.27.4; tags `v0.3.0` and `v0.4.0` record the reproducible binary's SHA-256 |
 | GOV-12 Agent features | GOV-18 permission rules | Done (PR #3) |
 | | GOV-19 plan mode, GOV-20 hooks, GOV-21 project memory | Done (PR #4) |
 | | GOV-23 streaming | Done (PR #6) |
@@ -26,6 +29,10 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | GOV-14 Classified hardening | GOV-28 spillage guard, GOV-29 secret scan | Done (PR #3) |
 | | GOV-30 SIEM export | Done (PR #6) |
 | | GOV-31 PIV/CAC signing (PKCS#11, site CA, hardware approvers) | Done (PR #17); tested with SoftHSM2 in CI; **physical CAC not yet tried** |
+| | GOV-51, GOV-56, GOV-57 file tools: symlinks, conventions files, `create_file` overwrite | Done in v0.4.0 (PRs [#36](https://github.com/sandy-t-shelvan/govcode/pull/36), [#41](https://github.com/sandy-t-shelvan/govcode/pull/41), [#42](https://github.com/sandy-t-shelvan/govcode/pull/42)): read and edit rules apply to a link's target, `GOVCODE.md` loads through the jail, and overwrites honour edit rules |
+| | GOV-58, GOV-65 proposal scans and binary content | Done in v0.4.0 (PRs [#43](https://github.com/sandy-t-shelvan/govcode/pull/43), [#50](https://github.com/sandy-t-shelvan/govcode/pull/50), [#51](https://github.com/sandy-t-shelvan/govcode/pull/51)): scans read binary diffs and `++ ` lines, and content with a NUL anywhere is neither shown nor proposed |
+| | GOV-52 to GOV-55, GOV-66 tool-call text fallback | Done in v0.4.0 (PRs [#37](https://github.com/sandy-t-shelvan/govcode/pull/37) to [#40](https://github.com/sandy-t-shelvan/govcode/pull/40), [#52](https://github.com/sandy-t-shelvan/govcode/pull/52)): markup inside an argument no longer runs as a call, and one reply is read in one format only |
+| | GOV-64 Qwen XML text calls: markup inside an argument | To do: calls recovered from model text will need a human approval (SECURITY.md, known limitation 9) |
 | GOV-32 Classified deployment readiness | GOV-33 Devstral default + model-origin policy | Done (PR #7) |
 | | GOV-34 SLSA v1 / in-toto build provenance | Done (PR #8) |
 | | GOV-35 per-change AI evidence record | Done (PR #9) |
