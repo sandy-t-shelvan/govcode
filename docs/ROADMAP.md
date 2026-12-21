@@ -32,7 +32,7 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | | GOV-51, GOV-56, GOV-57 file tools: symlinks, conventions files, `create_file` overwrite | Done in v0.4.0 (PRs [#36](https://github.com/sandy-t-shelvan/govcode/pull/36), [#41](https://github.com/sandy-t-shelvan/govcode/pull/41), [#42](https://github.com/sandy-t-shelvan/govcode/pull/42)): read and edit rules apply to a link's target, `GOVCODE.md` loads through the jail, and overwrites honour edit rules |
 | | GOV-58, GOV-65 proposal scans and binary content | Done in v0.4.0 (PRs [#43](https://github.com/sandy-t-shelvan/govcode/pull/43), [#50](https://github.com/sandy-t-shelvan/govcode/pull/50), [#51](https://github.com/sandy-t-shelvan/govcode/pull/51)): scans read binary diffs and `++ ` lines, and content with a NUL anywhere is neither shown nor proposed |
 | | GOV-52 to GOV-55, GOV-66 tool-call text fallback | Done in v0.4.0 (PRs [#37](https://github.com/sandy-t-shelvan/govcode/pull/37) to [#40](https://github.com/sandy-t-shelvan/govcode/pull/40), [#52](https://github.com/sandy-t-shelvan/govcode/pull/52)): markup inside an argument no longer runs as a call, and one reply is read in one format only |
-| | GOV-64 Qwen XML text calls: markup inside an argument | To do: calls recovered from model text will need a human approval (SECURITY.md, known limitation 9) |
+| | GOV-64 tool calls written as text | Done: a call recovered from model text runs only after a human approves it, and a headless run refuses it (SECURITY.md, known limitation 9) |
 | GOV-32 Classified deployment readiness | GOV-33 Devstral default + model-origin policy | Done (PR #7) |
 | | GOV-34 SLSA v1 / in-toto build provenance | Done (PR #8) |
 | | GOV-35 per-change AI evidence record | Done (PR #9) |
