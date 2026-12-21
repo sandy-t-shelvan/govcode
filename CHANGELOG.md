@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+## 0.4.1 (2026-12-21)
+
+Three more security fixes (GOV-64, GOV-67, GOV-68), llama.cpp as the default model server behind the verified launcher (GOV-60), and the first run of the pinned Devstral model through that unit (GOV-59).
+
+**Signing.** This tag ships no signed artifacts. Build and sign it on the site's controlled build host with the site release key (docs/SUPPLY_CHAIN.md):
+
+    scripts/build-release.sh 0.4.1 /secure/release.key
+
+The build is reproducible, so `bin/govcode` must match the SHA-256 recorded for this tag in the tag message.
+
+**Upgrade notes.** A model server that writes tool calls as text now prompts on every call, and a headless run refuses them: check `govcode model smoke` reports `parsed=native`. Proposals that change git-filtered files (Git LFS, git-crypt) or `.gitattributes` in such a repository are blocked. Existing policies are not changed; new example and development policies point at llama.cpp on `127.0.0.1:8080`. See Behaviour changes.
+
 ### Security fixes
 - A tool call recovered from the model's text, instead of the server's structured tool-call field, runs only after a human approves it, whatever the permission rules allow. Qwen3-Coder's XML format has no escaping, so markup inside an argument could run a second allowlisted command or set `overwrite` on a `create_file` (GOV-64).
 - The spillage guard treats a lone carriage return, and the other Unicode line separators, as a line break. A bare banner line or a portion mark after one was not at a line start, so `read_file`, `search`, edit diffs and the proposal scan missed it in files with classic Mac line endings (GOV-68).
