@@ -126,7 +126,9 @@ func (e *Env) ApproveRecovered(tool string, args map[string]any, source string) 
 	// banner inside JSON would sit behind an escaped newline).
 	for _, k := range sortedKeys(args) {
 		for _, v := range append(leafStrings(args[k]), k) {
-			if e.spill("recovered "+tool+" call, argument "+clip(k, 60), v) {
+			// The label goes to the audit log: no model-written text in it
+			// (tool is a known tool's name by now).
+			if e.spill("recovered "+tool+" call", v) {
 				return fmt.Errorf("this %s call was written as text and one of its arguments contains a classification marking above this repository's level (%s); it was not shown for approval", tool, e.MaxLevel)
 			}
 		}
