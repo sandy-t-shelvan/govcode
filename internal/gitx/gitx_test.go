@@ -62,3 +62,31 @@ func TestDiffTextAndBinaryPaths(t *testing.T) {
 		t.Fatalf("BinaryPaths = %q, want [late.c wide.c]", bins)
 	}
 }
+
+// A filter attribute makes git add run a clean filter, so the commit can
+// hold content the proposal scans never see (GOV-67). git is asked, so
+// macros, tabs, CRLF and attribute files in subdirectories all count.
+func TestFilteredPaths(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Git(dir, "init", "-q"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	commitFiles(t, dir, map[string]string{
+		".gitattributes":     "[attr]hidden filter=crypt\n*.key\tfilter=lfs\r\n*.sh text eol=lf\n# *.c filter=lfs\n*.bin -filter\nm.txt hidden\n",
+		"sub/.gitattributes": "*.c filter\n",
+	})
+	got, err := FilteredPaths(dir, []string{"a.key", "b.sh", "c.c", "d.bin", "m.txt", "sub/e.c", "gone/never.c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "a.key (filter lfs)|m.txt (filter crypt)|sub/e.c (filter set)"
+	if strings.Join(got, "|") != want {
+		t.Fatalf("FilteredPaths = %q, want %q", got, want)
+	}
+	if got, err := FilteredPaths(dir, nil); err != nil || got != nil {
+		t.Fatalf("no paths: %q %v", got, err)
+	}
+}

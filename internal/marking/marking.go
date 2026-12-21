@@ -85,6 +85,11 @@ type Finding struct {
 // text: "-TOP SECRET" and "-(TS) payload" are the same markings as the
 // file lines they came from. A '-' or '+' outside a hunk is left alone,
 // so ordinary source lines are not re-read as diffs.
+//
+// A lone carriage return is a line break too (classic Mac files), and so
+// are the other characters editors show as one: the banner-line and
+// portion-mark patterns match only at a line start, so each such piece of
+// a line is checked. Line numbers still count "\n" only.
 func Scan(text string) []Finding {
 	var out []Finding
 	inHunk := false
@@ -101,11 +106,27 @@ func Scan(text string) []Finding {
 				scanned = line[1:]
 			}
 		}
-		if l := lineLevel(scanned); l != Unknown {
-			out = append(out, Finding{Line: i + 1, Level: l})
+		best := Unknown
+		for _, piece := range strings.FieldsFunc(scanned, isLineBreak) {
+			if l := lineLevel(piece); l > best {
+				best = l
+			}
+		}
+		if best != Unknown {
+			out = append(out, Finding{Line: i + 1, Level: best})
 		}
 	}
 	return out
+}
+
+// isLineBreak reports the line terminators other than "\n": CR, vertical
+// tab, form feed, NEL, and the Unicode line and paragraph separators.
+func isLineBreak(r rune) bool {
+	switch r {
+	case '\r', '\v', '\f', 0x85, 0x2028, 0x2029:
+		return true
+	}
+	return false
 }
 
 func lineLevel(line string) Level {
