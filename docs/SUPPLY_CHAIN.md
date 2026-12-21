@@ -120,6 +120,7 @@ PyTorch pickle checkpoints (`.bin`, `.pt`, `.pth`, `.ckpt`, `.pkl`) can run code
 
 ## Model server hardening
 
+- **llama.cpp** (`deploy/llamacpp/govcode-llamacpp.service`): starts through `deploy/llamacpp/serve.sh`, which verifies the signed model lock first; binds `127.0.0.1:8080`, proxy variables cleared, `IPAddressDeny=any` / `IPAddressAllow=localhost`, a dynamic unprivileged user, `ProtectSystem=strict`.
 - **Ollama** (`deploy/ollama/govcode-ollama.service`): `OLLAMA_HOST=127.0.0.1`, proxy variables cleared, `IPAddressDeny=any` / `IPAddressAllow=localhost`, `ProtectSystem=strict`, `NoNewPrivileges`.
 - **vLLM** (`deploy/vllm/serve.sh`): verifies the weights first, `--host 127.0.0.1`, `HF_HUB_OFFLINE=1`, `TRANSFORMERS_OFFLINE=1`, `VLLM_NO_USAGE_STATS=1`, `DO_NOT_TRACK=1`, and the correct `--tool-call-parser` (`qwen3_coder` or `mistral`).
 - **llama.cpp** (`deploy/llamacpp/serve.sh`): verifies first, `--host 127.0.0.1`, `--jinja` for native tool templates, no web UI.

@@ -55,7 +55,7 @@ The RPMs install:
 
 | Package | Contents |
 |---|---|
-| `govcode` | `/usr/bin/govcode`; the signed manifest, provenance, SBOM, AI-BOM, deploy files and docs under `/usr/share/govcode`; site checks under `/usr/libexec/govcode/hooks`; `govcode-ollama.service` (installed, not enabled); `/etc/govcode/policy.json.example`; root-owned `/etc/govcode/{trust,keys}`; `/var/lib/govcode` (mode 2770, group `govcode`) with an **empty audit log already set `chattr +a`** |
+| `govcode` | `/usr/bin/govcode`; the signed manifest, provenance, SBOM, AI-BOM, deploy files and docs under `/usr/share/govcode`; site checks under `/usr/libexec/govcode/hooks`; `govcode-llamacpp.service` and `govcode-ollama.service` (installed, not enabled); `/etc/govcode/policy.json.example`; root-owned `/etc/govcode/{trust,keys}`; `/var/lib/govcode` (mode 2770, group `govcode`) with an **empty audit log already set `chattr +a`** |
 | `govcode-selinux` | The SELinux policy module |
 | `govcode-vscode` | The offline VSIX, under `/usr/share/govcode/vscode` |
 
@@ -102,7 +102,52 @@ cp -r /media/xfer/models/. /opt/govcode/models/ && chmod -R a-w /opt/govcode/mod
 
 System dependencies (listed in the SBOM): `git` ≥ 2.38, `bubblewrap`, `bash`, the model server, and your compilers (gcc/g++, GNAT, GnuCOBOL, gfortran). bubblewrap needs unprivileged user namespaces (`sysctl kernel.unprivileged_userns_clone=1` on Debian-family systems; on RHEL check `user.max_user_namespaces`). If the policy has `read_file` deny or ask rules, bubblewrap must also support `--args` and `--remount-ro`, which govcode uses to hide protected files from commands (SECURITY.md §2a). `govcode verify` reports this as `sandbox hiding` (it must be PASS). On a bubblewrap without them, commands are refused rather than run with protected files visible. On the site host, confirm with `bwrap --help | grep -E -- '--args|--remount-ro'`.
 
-## 3. Model server (Ollama, loopback only)
+## 3. Model server (llama.cpp or vLLM, loopback only; Ollama optional)
+
+Serve Devstral with **llama.cpp** or **vLLM**. On the same Devstral-Small-2507 weights, llama.cpp passed 27 of 30 eval tasks and vLLM (BF16) 29 of 30, against 22 of 30 for Ollama, and changing Ollama's samplers did not close the gap ([EVAL.md](EVAL.md#devstral-small-2507-q4_k_m-on-gpu-ollama-gov-10)). Both start through a launcher that verifies the signed model lock first. Ollama stays supported as an option, below.
+
+### llama.cpp (default)
+
+Install `llama-server` (the tag pinned in `deploy/llamacpp/serve.sh`) and `jq` on the host. The RPM installs `govcode-llamacpp.service`, not enabled; from the tarball, copy `deploy/` to `/usr/share/govcode/deploy` and the unit to `/etc/systemd/system/`.
+
+```bash
+systemctl daemon-reload && systemctl enable --now govcode-llamacpp
+```
+
+```bash
+curl -s http://127.0.0.1:8080/v1/models
+```
+
+The unit runs `deploy/llamacpp/serve.sh`, so the server starts only after `govcode model verify` accepts the signed lock, its signature and every pinned file, with the key at `/etc/govcode/trust/models.pub`. If the lock was edited, the signature is missing or the key is not there, the unit fails and nothing is served. It binds `127.0.0.1:8080` only, runs as a dynamic unprivileged user, clears the proxy variables and may talk only to loopback (`IPAddressDeny=any`). Site settings go in the root-owned `/etc/govcode/llamacpp.env`:
+
+```bash
+GOVCODE_MODEL_DIR=/opt/govcode/models
+GOVCODE_MODEL_ID=devstral-small-24b
+GOVCODE_LLAMACPP_TUNING=--gpu-layers 99
+```
+
+The model directory and the key must be readable by other users, and writable only by administrators. For a GPU, the dynamic user needs access to the device nodes; where they are restricted to a group, add `SupplementaryGroups=video render` in a drop-in.
+
+In the policy, set `model.backend` to `openai` and `model.endpoint` to `http://127.0.0.1:8080/v1`, as `deploy/policy.example.json` does, and leave the Ollama-only `model.verify_digest` off. This policy setting does not affect the launcher signature check.
+
+### vLLM
+
+Run `deploy/vllm/serve.sh <staged_dir> <model-id>` under your own service manager, and set `model.endpoint` to `http://127.0.0.1:8000/v1`. No unit is shipped: vLLM lives in a site-managed Python environment.
+
+### Both launchers
+
+Use the launchers with the protected installed bundle. The launcher performs the final verification of the signed lock and pinned files immediately before starting the server on `127.0.0.1`. Neither launcher starts if the trusted public key is missing or unreadable, or if the detached signature is missing or invalid. Even a whitespace edit that leaves the JSON valid invalidates the signature. The launchers do not enforce filesystem ownership, prevent changes after verification, or attest an independently started server. Stop serving before replacing the bundle and restart through the verified launcher.
+
+The launchers accept only hardware-tuning options after the model ID: `--tensor-parallel-size N` and `--gpu-memory-utilization FRACTION` for vLLM; `--gpu-layers N` (`-ngl`) and `--threads N` (`-t`) for llama.cpp. Model paths, templates, context length, and network binding cannot be overridden through trailing arguments. The verified model paths for both launchers, and the llama.cpp template path if present, must be absolute, valid UTF-8, and free of control characters. Spaces are supported.
+
+From a source checkout with `jq` installed, run `bash scripts/e2e/model-launch.sh /path/to/built/govcode` to test both launchers with the built CLI and stub servers. No GPU or model download is needed.
+
+- **vLLM** serves the first-party safetensors, not the GGUF. Stage with `GOVCODE_STAGE_UPSTREAM=1` so they land in `weights/<model-id>/`. `govcode model verify` then checks every file there against the lock and refuses any file the lock does not list, because vLLM loads weight files from that directory by pattern. `deploy/vllm/serve.sh` runs it with `-upstream`, so a staging without those files fails instead of passing. The serving host also needs a C compiler and the Python headers (`gcc` and `python3-devel` on RHEL). Triton compiles a small CUDA driver shim at startup and fails with `Python.h: No such file or directory` without them.
+- **llama.cpp** requires exactly one pinned, unsplit little-endian GGUF v2 or v3 (up to 64 MiB for the header and metadata check). Split GGUF filenames, split metadata, and multi-file artifacts are unsupported. The launcher uses the chat template pinned in the lock (`serve.llamacpp_chat_template`) instead of the one embedded in the GGUF. Devstral-Small-2507's first-party GGUF embeds a template with no tool support, so the model never calls a tool. `serve.sh` also sets `-np 1`, so the single session gets the whole `num_ctx`.
+
+### Ollama (optional)
+
+Ollama scored lower on the same weights (see above), and its daemon starts independently of govcode's launcher check. Use it where the site already runs it. Set `model.backend` to `ollama`, `model.endpoint` to `http://127.0.0.1:11434` and `model.verify_digest` to `true`.
 
 ```bash
 install -m 644 govcode-0.1.0/deploy/ollama/govcode-ollama.service /etc/systemd/system/ollama.service && systemctl daemon-reload && systemctl enable --now ollama
@@ -123,16 +168,7 @@ The service starts a loopback-only Ollama daemon independently of Govcode. Stric
 
 `num_ctx` is set in three places, and all three must agree: the Modelfile (`PARAMETER num_ctx 32768`), the lock (`serve.num_ctx`), and the policy (`model.num_ctx`). govcode also sends `num_ctx` on every request through Ollama's native `/api/chat` endpoint (the `/v1` OpenAI shim ignores it), and refuses to start if the policy and the lock disagree.
 
-For vLLM or llama.cpp, use `deploy/vllm/serve.sh` or `deploy/llamacpp/serve.sh` with the protected installed bundle. The launcher performs the final verification of the signed lock and pinned files immediately before starting the server on `127.0.0.1`. Neither launcher starts if the trusted public key is missing or unreadable, or if the detached signature is missing or invalid. Even a whitespace edit that leaves the JSON valid invalidates the signature. The launchers do not enforce filesystem ownership, prevent changes after verification, or attest an independently started server. Stop serving before replacing the bundle and restart through the verified launcher.
-
-Set `model.backend` to `openai`, leave the Ollama-only `model.verify_digest` off, and set `model.endpoint` to `http://127.0.0.1:8000/v1` (vLLM) or `http://127.0.0.1:8080/v1` (llama.cpp). This policy setting does not affect the launcher signature check.
-
-The launchers accept only hardware-tuning options after the model ID: `--tensor-parallel-size N` and `--gpu-memory-utilization FRACTION` for vLLM; `--gpu-layers N` (`-ngl`) and `--threads N` (`-t`) for llama.cpp. Model paths, templates, context length, and network binding cannot be overridden through trailing arguments. The verified model paths for both launchers, and the llama.cpp template path if present, must be absolute, valid UTF-8, and free of control characters. Spaces are supported.
-
-From a source checkout with `jq` installed, run `bash scripts/e2e/model-launch.sh /path/to/built/govcode` to test both launchers with the built CLI and stub servers. No GPU or model download is needed.
-
-- **vLLM** serves the first-party safetensors, not the GGUF. Stage with `GOVCODE_STAGE_UPSTREAM=1` so they land in `weights/<model-id>/`. `govcode model verify` then checks every file there against the lock and refuses any file the lock does not list, because vLLM loads weight files from that directory by pattern. `deploy/vllm/serve.sh` runs it with `-upstream`, so a staging without those files fails instead of passing. The serving host also needs a C compiler and the Python headers (`gcc` and `python3-devel` on RHEL). Triton compiles a small CUDA driver shim at startup and fails with `Python.h: No such file or directory` without them.
-- **llama.cpp** requires exactly one pinned, unsplit little-endian GGUF v2 or v3 (up to 64 MiB for the header and metadata check). Split GGUF filenames, split metadata, and multi-file artifacts are unsupported. The launcher uses the chat template pinned in the lock (`serve.llamacpp_chat_template`) instead of the one embedded in the GGUF. Devstral-Small-2507's first-party GGUF embeds a template with no tool support, so the model never calls a tool. `serve.sh` also sets `-np 1`, so the single session gets the whole `num_ctx`.
+### Hardware
 
 Hardware for a 32k context at Q4_K_M:
 

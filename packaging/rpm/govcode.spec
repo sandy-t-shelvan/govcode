@@ -80,7 +80,9 @@ install -D -m 0644 selinux/govcode.pp %{buildroot}%{_datadir}/selinux/packages/g
 # Root-owned site checks referenced from the policy (hooks.*, analysis).
 install -d -m 0755 %{buildroot}%{_libexecdir}/govcode/hooks
 install -m 0755 deploy/hooks/*.sh %{buildroot}%{_libexecdir}/govcode/hooks/
-# Model server unit, installed but not enabled.
+# Model server units, installed but not enabled. llama.cpp starts through
+# the verified launcher under %{_datadir}/govcode/deploy; Ollama is optional.
+install -D -m 0644 deploy/llamacpp/govcode-llamacpp.service %{buildroot}/usr/lib/systemd/system/govcode-llamacpp.service
 install -D -m 0644 deploy/ollama/govcode-ollama.service %{buildroot}/usr/lib/systemd/system/govcode-ollama.service
 # Policy skeleton: the site copies it to policy.json and fills it in.
 install -m 0644 deploy/policy.example.json %{buildroot}%{_sysconfdir}/govcode/policy.json.example
@@ -127,6 +129,7 @@ exit 0
 %{_datadir}/govcode/
 %exclude %{_datadir}/govcode/vscode
 %{_libexecdir}/govcode/
+/usr/lib/systemd/system/govcode-llamacpp.service
 /usr/lib/systemd/system/govcode-ollama.service
 %config(noreplace) %attr(0644,root,root) %{_sysconfdir}/govcode/policy.json.example
 %dir %attr(0755,root,root) %{_sysconfdir}/govcode

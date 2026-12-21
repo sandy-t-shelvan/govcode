@@ -14,14 +14,13 @@
   "allow_non_interactive_approval": false,
   "max_turns": 40,
   "model": {
-    "backend": "ollama",
-    "endpoint": "http://127.0.0.1:11434",
+    "backend": "openai",
+    "endpoint": "http://127.0.0.1:8080/v1",
     "lock": "/opt/govcode/models/models.lock.json",
     "id": "devstral-small-24b",
     "num_ctx": 32768,
     "max_tokens": 4096,
     "temperature": 0.15,
-    "verify_digest": true,
     "denied_origins": [
       "CN"
     ]

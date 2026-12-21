@@ -10,6 +10,11 @@
 ### Behaviour changes
 - Text-recovered tool calls prompt the user (CLI and VS Code), and a run with nobody attached refuses them and asks the model again. A server that sends structured tool calls is not affected; `parsed=fallback-*` in `govcode eval` shows when a server does not (GOV-64).
 - In a repository that already uses git filters (for example Git LFS), proposals that change filtered files or any `.gitattributes` are blocked; make those changes outside govcode (GOV-67).
+- `deploy/policy.example.json` now uses llama.cpp (`model.backend: openai`, `http://127.0.0.1:8080/v1`) instead of Ollama. Existing policies are not changed (GOV-60).
+
+### Additions
+- `deploy/llamacpp/govcode-llamacpp.service`: a loopback-only systemd unit that starts llama.cpp through the verified launcher, so nothing is served when the signed model lock is missing or changed. The RPM installs it next to the Ollama unit, not enabled. docs/DEPLOYMENT.md section 3 now leads with llama.cpp and vLLM; Ollama is optional (GOV-60).
+- CI checks both model-server units with `systemd-analyze verify` (`scripts/ci/verify-units.sh`).
 
 ## 0.4.0 (2026-12-20)
 
