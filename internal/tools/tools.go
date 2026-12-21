@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -116,22 +117,31 @@ func (e *Env) authorizePath(tool, requested, opened string) error {
 // argument can read as another call or parameter, and the parser cannot
 // tell. Such a call runs only after a human approves it, whatever the
 // permission rules allow; with no approver attached it is refused.
-func (e *Env) ApproveRecovered(tool, args, source string) error {
+func (e *Env) ApproveRecovered(tool string, args map[string]any, source string) error {
 	if e.EvalAllowRecovered {
 		return nil
 	}
+	// The prompt and the audit log show the arguments, so each value passes
+	// the spillage guard first, as text (a banner inside JSON would sit
+	// behind an escaped newline).
+	for _, k := range sortedKeys(args) {
+		if v, ok := args[k].(string); ok && e.spill("recovered "+tool+" call, argument "+k, v) {
+			return fmt.Errorf("this %s call was written as text and its %s argument contains a classification marking above this repository's level (%s); it was not shown for approval", tool, k, e.MaxLevel)
+		}
+	}
+	shown, _ := json.Marshal(args)
 	rule := "recovered from model text (" + source + ")"
 	ok, who := false, "policy"
 	if e.Approver == nil {
 		rule += " (no human approver is attached)"
 	} else {
-		ok, who = e.Approver.Approve(fmt.Sprintf("%s %s  [tool call recovered from model text, %s]", tool, args, source))
+		ok, who = e.Approver.Approve(fmt.Sprintf("%s %s  [tool call recovered from model text, %s]", tool, shown, source))
 	}
 	decision := permissions.Deny
 	if ok {
 		decision = permissions.Allow
 	}
-	e.emit("permission", map[string]any{"tool": tool, "subject": clip(args, 300), "decision": decision.String(), "rule": rule, "by": who})
+	e.emit("permission", map[string]any{"tool": tool, "subject": clip(string(shown), 300), "decision": decision.String(), "rule": rule, "by": who})
 	if ok {
 		return nil
 	}
@@ -139,6 +149,15 @@ func (e *Env) ApproveRecovered(tool, args, source string) error {
 		return fmt.Errorf("the human reviewer denied this %s call, which was written as text. Send tool calls in the structured tool-call field", tool)
 	}
 	return fmt.Errorf("this %s call was written as text, not sent in the structured tool-call field, and no human is attached to approve it. Send the call again as a structured tool call", tool)
+}
+
+func sortedKeys(m map[string]any) []string {
+	ks := make([]string, 0, len(m))
+	for k := range m {
+		ks = append(ks, k)
+	}
+	sort.Strings(ks)
+	return ks
 }
 
 // authorize applies the permission rules to one action. It is called by

@@ -120,6 +120,22 @@ func TestRecoveredCallsNeedApproval(t *testing.T) {
 		}
 	})
 
+	// The prompt shows the arguments, so marked text is withheld before it.
+	t.Run("marked argument is not shown", func(t *testing.T) {
+		env := fixture(t)
+		env.RequireTest = false
+		ap := &approver{ok: true}
+		env.Approver = ap
+		marked := "<tool_call>\n<function=create_file>\n<parameter=path>\nnote.txt\n</parameter>\n<parameter=content>\nTOP SECRET//SI\nbody\n</parameter>\n</function>\n</tool_call>"
+		model := &llm.Scripted{Responses: []llm.Response{{Content: marked}, {ToolCalls: []llm.ToolCall{native("finish", map[string]any{"summary": "done"})}}}}
+		if _, err := (&Agent{Backend: model, Tools: tools.NewSet(env), Rec: &rec{}}).Run(context.Background(), "note", RepoContext{}); err != nil {
+			t.Fatal(err)
+		}
+		if len(ap.asked) != 0 || len(env.Changed) != 0 {
+			t.Fatalf("marked call reached the reviewer or ran: %q %v", ap.asked, env.Changed)
+		}
+	})
+
 	t.Run("reviewer approves", func(t *testing.T) {
 		ap := &approver{ok: true}
 		env, _, _ := run(t, ap)
