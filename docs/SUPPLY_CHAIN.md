@@ -38,6 +38,12 @@ govcode attest verify -key release.pub -bundle sbom.intoto.jsonl -type sbom -sub
 
 Each prints `PASS`, the subject and the signing key, plus the builder and source commit. Any other result is a failure. The envelopes follow the DSSE v1 and in-toto v1 specifications, so standard tools that accept an Ed25519 key can check them too. Because the build is reproducible, the strongest check is to rebuild from the recorded commit and compare your hash with the subject.
 
+**RPMs.** They are built after the release, on a RHEL host, so the release SBOM cannot list them. `scripts/build-rpm.sh` with the release key writes its own `sbom.cdx.json` (the release SBOM plus the RPMs) and `sbom.intoto.jsonl`, an SBOM attestation over the RPMs (`govcode attest sbom`, which refuses a file the SBOM does not list). It hashes the RPMs after the site's `rpmsign` (`GOVCODE_RPM_GPG_NAME`), so the attestation covers the packages that are installed:
+
+```bash
+govcode attest verify -key release.pub -bundle rpm/sbom.intoto.jsonl -type sbom -subject rpm/govcode-0.4.2-1.el9.x86_64.rpm
+```
+
 With `trust.release_provenance` set in the policy, `govcode verify` and every start check the provenance signature and that the running binary is a subject. A failure is fatal in every mode. Strict mode warns when it is not set.
 
 ## SBOM

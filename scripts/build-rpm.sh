@@ -1,11 +1,13 @@
 #!/usr/bin/env bash
 # build-rpm.sh — package a signed release directory as RHEL 8/9 RPMs.
 #
-#   scripts/build-rpm.sh dist/govcode-<version> [out_dir] [release-signing.key]
+#   [GOVCODE_RPM_GPG_NAME=<site RPM key>] scripts/build-rpm.sh dist/govcode-<version> [out_dir] [release-signing.key]
 #
-# With a key, it also writes SHA256SUMS over the RPMs and signs it with the
-# release key (verify: govcode sign checks with release.pub). Sign the RPMs
-# themselves with your site's RPM key (rpmsign --addsign) as well.
+# GOVCODE_RPM_GPG_NAME signs the RPMs with the site's RPM key (rpmsign
+# --addsign) before anything hashes them; rpmsign changes the files.
+# With a release key, it also writes into out_dir: SHA256SUMS (signed), an
+# SBOM that lists the RPMs, and a signed SBOM attestation over them. Verify
+# each RPM with: govcode attest verify -key release.pub -bundle sbom.intoto.jsonl -type sbom -subject <rpm>
 #
 # Run it on a RHEL (or Rocky/Alma) build host of the same major version you
 # deploy to, with rpm-build and selinux-policy-devel installed. The binary is
@@ -36,7 +38,15 @@ x=$(mktemp -d); main=$(find "$OUT" -maxdepth 1 -name "govcode-$RPMVER-*.x86_64.r
 got=$(sha256sum "$x/usr/bin/govcode" | cut -d' ' -f1); rm -rf "$x"
 [ "$got" = "$want" ] || { echo "packaged binary $got differs from signed manifest $want" >&2; exit 1; }
 echo "rpm binary matches signed manifest: $got"
+rpms=("$OUT"/*-"$RPMVER"-*.rpm)
+if [ -n "${GOVCODE_RPM_GPG_NAME:-}" ]; then
+  rpmsign --define "_gpg_name $GOVCODE_RPM_GPG_NAME" --addsign "${rpms[@]}"
+fi
 if [ -n "$KEY" ]; then
-  ( cd "$OUT" && sha256sum ./*.rpm > SHA256SUMS && "$REL/bin/govcode" sign -key "$KEY" SHA256SUMS )
+  GC="$REL/bin/govcode"; inc=()
+  for r in "${rpms[@]}"; do inc+=(-rpm "$r"); done
+  "$GC" sbom -lock "$REL/models/models.lock.json" -vsix "$REL/vscode/govcode-$VERSION.vsix" "${inc[@]}" -o "$OUT/sbom.cdx.json"
+  "$GC" attest sbom -key "$KEY" -sbom "$OUT/sbom.cdx.json" -o "$OUT/sbom.intoto.jsonl" "${rpms[@]}"
+  ( cd "$OUT" && sha256sum "${rpms[@]##*/}" > SHA256SUMS && "$GC" sign -key "$KEY" SHA256SUMS )
 fi
 ls -1 "$OUT"

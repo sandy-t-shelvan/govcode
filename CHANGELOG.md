@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- The RPMs are in a signed SBOM: `scripts/build-rpm.sh` with the release key writes `sbom.cdx.json` (the release SBOM plus the RPMs) and `sbom.intoto.jsonl`; check each RPM with `govcode attest verify -type sbom`. New `govcode sbom -rpm` and `govcode attest sbom` (refuses a file the SBOM does not list) (GOV-39).
+- `build-rpm.sh` signs the RPMs with the site key when `GOVCODE_RPM_GPG_NAME` is set, before it hashes them. Signing afterwards, as the docs said before, changed the files and broke `SHA256SUMS` (GOV-39).
 - Tested on a STIG-hardened RHEL 9.9 host (FIPS mode, SELinux enforcing, fapolicyd): signed RPMs install, `govcode verify` passes, two-person test 33/33. DEPLOYMENT.md has the settings the STIG needs and the rules that still fail (GOV-39).
 - `scripts/e2e/two-person.sh` runs on STIG hosts: `GOVCODE_E2E_DIR`, `GOVCODE_E2E_BIN` and `GOVCODE_E2E_HOST` move the workspace off `noexec` `/tmp`, use the RPM binary and require FIPS and SELinux; it also sets its own umask and accepts a fapolicyd refusal of the tampered binary (GOV-39).
 

@@ -145,7 +145,14 @@ jobs:
         run: |
           sudo apt-get install -y -qq rpm cpio selinux-policy-dev
           # Ubuntu has no RPM database for BuildRequires; the spec is built for real on a RHEL host.
-          RPMBUILD_FLAGS=--nodeps scripts/build-rpm.sh dist/govcode-ci dist/rpm
+          RPMBUILD_FLAGS=--nodeps scripts/build-rpm.sh dist/govcode-ci dist/rpm "$RUNNER_TEMP/ci-release.key"
+          # Every RPM is listed in the signed SBOM attestation; a changed RPM is not (GOV-39).
+          for r in dist/rpm/*.rpm; do
+            dist/govcode-ci/bin/govcode attest verify -key "$RUNNER_TEMP/ci-release.pub" -bundle dist/rpm/sbom.intoto.jsonl -type sbom -subject "$r"
+          done
+          ( cd dist/rpm && sha256sum -c SHA256SUMS )
+          cp dist/rpm/govcode-ci-1.x86_64.rpm "$RUNNER_TEMP/changed.rpm" && printf x >> "$RUNNER_TEMP/changed.rpm"
+          if dist/govcode-ci/bin/govcode attest verify -key "$RUNNER_TEMP/ci-release.pub" -bundle dist/rpm/sbom.intoto.jsonl -type sbom -subject "$RUNNER_TEMP/changed.rpm"; then exit 1; fi
           rpm -qlp dist/rpm/govcode-ci-1.x86_64.rpm | grep -qx /usr/bin/govcode
           rpm -qlp dist/rpm/govcode-ci-1.x86_64.rpm | grep -qx /usr/lib/systemd/system/govcode-llamacpp.service
           rpm -qlp dist/rpm/govcode-ci-1.x86_64.rpm | grep -qx /usr/share/govcode/deploy/llamacpp/serve.sh
