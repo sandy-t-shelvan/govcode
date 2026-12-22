@@ -38,10 +38,18 @@ Copy `models.lock.json` and `models.lock.json.sig` together, unchanged. Provisio
 Build the RPMs on a RHEL build host of the **same major version** as the target, with `rpm-build` and `selinux-policy-devel` installed:
 
 ```bash
-scripts/build-rpm.sh dist/govcode-0.1.0 dist/rpm
+GOVCODE_RPM_GPG_NAME="<site RPM signing key>" scripts/build-rpm.sh dist/govcode-0.1.0 dist/rpm release-signing.key
 ```
 
-The script does not rebuild govcode. It packages the signed release binary unmodified (no strip, no debuginfo, no build-id), and fails unless the binary inside the RPM has the SHA-256 recorded in the signed manifest. Only the SELinux module is compiled, against the build host's policy. Sign the RPMs with your site's RPM signing key (`rpmsign --addsign`) before transfer, then on the target:
+The script does not rebuild govcode. It packages the signed release binary unmodified (no strip, no debuginfo, no build-id), and fails unless the binary inside the RPM has the SHA-256 recorded in the signed manifest. Only the SELinux module is compiled, against the build host's policy.
+
+`GOVCODE_RPM_GPG_NAME` signs the RPMs with your site's RPM key (`rpmsign --addsign`) before anything hashes them. Do not sign them afterwards: `rpmsign` changes the files, and the checksums and SBOM would no longer match. With the release key, `dist/rpm` also gets a signed `SHA256SUMS`, `sbom.cdx.json` (the release SBOM plus the RPMs) and `sbom.intoto.jsonl`, an SBOM attestation over the RPMs signed with the release key. Check each RPM on the transfer workstation before transfer:
+
+```bash
+govcode attest verify -key release.pub -bundle dist/rpm/sbom.intoto.jsonl -type sbom -subject dist/rpm/govcode-0.1.0-1.el9.x86_64.rpm
+```
+
+Then on the target, after importing the site RPM key (`rpm --import`):
 
 ```bash
 dnf install ./govcode-0.1.0-1.el9.x86_64.rpm ./govcode-selinux-0.1.0-1.el9.noarch.rpm
@@ -59,7 +67,7 @@ The RPMs install:
 | `govcode-selinux` | The SELinux policy module |
 | `govcode-vscode` | The offline VSIX, under `/usr/share/govcode/vscode` |
 
-Add proposers and approvers to the `govcode` group, and set `state_dir` to `/var/lib/govcode` and `audit.require_append_only` to `true`. With a release key, `build-rpm.sh` also writes a signed `SHA256SUMS` over the RPMs.
+Add proposers and approvers to the `govcode` group, and set `state_dir` to `/var/lib/govcode` and `audit.require_append_only` to `true`.
 
 **User namespaces (bubblewrap).** The command sandbox needs unprivileged user namespaces. The RHEL 8 and RHEL 9 STIGs include a rule that disables them (`user.max_user_namespaces = 0`) unless the system has a documented need. OpenSCAP reports the RHEL 9 rule but does not change the value, so set it yourself either way. You have two choices:
 
@@ -82,7 +90,7 @@ Tested on RHEL 9.9 with the DISA STIG profile applied by OpenSCAP (`scap-securit
 
 What the STIG changes for govcode:
 
-- **Sign the RPMs.** The STIG sets `localpkg_gpgcheck=1`, so `dnf` refuses unsigned packages (`GPG check FAILED`). Sign them with the site key (`rpmsign --addsign`) and import its public key on the target (`rpm --import`).
+- **Sign the RPMs.** The STIG sets `localpkg_gpgcheck=1`, so `dnf` refuses unsigned packages (`GPG check FAILED`). Build them with `GOVCODE_RPM_GPG_NAME` set (above) and import the site key's public half on the target (`rpm --import`).
 - **Install from the RPM, not the tarball.** fapolicyd runs only files the RPM database knows, and `/home`, `/tmp` and `/dev/shm` are mounted `noexec`. A `govcode` binary copied from the release tarball is refused (`Operation not permitted`). Do the checks in section 1 on the transfer workstation.
 - **Keep the repository and the state directory off `noexec` mounts.** The agent builds and runs tests in `<state_dir>/worktrees/`. Use `/srv/...` and `/var/lib/govcode` as in section 4, not `/home` or `/tmp`.
 - **User namespaces.** See above. Tested: with `0`, `govcode verify` fails on `sandbox`; with `1024`, it passes.

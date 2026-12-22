@@ -68,12 +68,13 @@ Setup and supply chain:
   govcode verify                  preflight: policy, release signature, model lock, served model, sandbox, keys, audit
   govcode keygen [--register]     create your Ed25519 signing key
   govcode init                    write a development policy for the current repo (warn mode)
-  govcode sbom [-lock f] [-o f]   CycloneDX 1.6 SBOM of this binary, system tools and models
+  govcode sbom [-lock f] [-vsix f] [-rpm f]... [-o f]   CycloneDX 1.6 SBOM of this binary, system tools, models and packages
   govcode aibom -lock f [-o f]    CycloneDX 1.6 AI-BOM from a model lock
   govcode sign -key k file...     write detached signatures (release / model signing)
   govcode manifest -dir d -version v [-o f]   release manifest (SHA-256 of every file in d)
   govcode provenance -dir d -key k -source u -commit c -builder b   signed SLSA v1 provenance + SBOM attestation
   govcode attest verify -key pub -bundle f (-subject file | -sha256 h) [-type slsa|sbom]   offline check
+  govcode attest sbom -key k -sbom f -o out file...   signed SBOM attestation for files listed in the SBOM (RPMs)
   govcode model verify -dir d [-model id] [-key pub]   hashes, formats (GGUF/safetensors only) and staging scan
   govcode model sniff [-lock f] file...            refuse pickle-based or unknown weight formats
   govcode model smoke             one tool-call round trip against the served model
@@ -559,11 +560,17 @@ func cmdSBOM(args []string) error {
 	lock := fs.String("lock", "", "include models from this lock")
 	out := fs.String("o", "-", "output file")
 	vsix := fs.String("vsix", "", "include the VS Code extension package")
+	var rpms multi
+	fs.Var(&rpms, "rpm", "include an RPM package built from this release (repeatable)")
 	fs.Parse(args)
 	var extras []supply.Extra
 	if *vsix != "" {
 		extras = append(extras, supply.Extra{Name: "govcode-vscode", Type: "application", Path: *vsix,
 			Description: "VS Code extension (plain JavaScript, zero npm dependencies); UI over govcode serve --stdio"})
+	}
+	for _, r := range rpms {
+		extras = append(extras, supply.Extra{Name: filepath.Base(r), Type: "application", Path: r,
+			Description: "RHEL RPM package of this release (scripts/build-rpm.sh)"})
 	}
 	var l *modelpin.Lock
 	if *lock != "" {
@@ -954,8 +961,12 @@ func cmdProvenance(args []string) error {
 // cmdAttest verifies an attestation offline: govcode attest verify
 // -key release.pub -bundle provenance.intoto.jsonl -subject bin/govcode
 func cmdAttest(args []string) error {
+	if len(args) > 0 && args[0] == "sbom" {
+		return cmdAttestSBOM(args[1:])
+	}
 	if len(args) == 0 || args[0] != "verify" {
-		return errors.New("usage: govcode attest verify -key <pub> -bundle <file.intoto.jsonl> (-subject <file> | -sha256 <hex>) [-type slsa|sbom]")
+		return errors.New("usage: govcode attest verify -key <pub> -bundle <file.intoto.jsonl> (-subject <file> | -sha256 <hex>) [-type slsa|sbom]\n" +
+			"       govcode attest sbom -key <release.key> -sbom <sbom.cdx.json> -o <file.intoto.jsonl> <file> [file ...]")
 	}
 	fs := flag.NewFlagSet("attest verify", flag.ExitOnError)
 	var keys multi
@@ -995,6 +1006,52 @@ func cmdAttest(args []string) error {
 	if pt == supply.SLSAProvenanceType {
 		fmt.Printf("      built by %s from %s@%s (reproducible=%v)\n", r.Builder, r.Source, r.Commit, r.Repro)
 	}
+	return nil
+}
+
+// cmdAttestSBOM signs an SBOM attestation for files made after the release,
+// such as the RPMs from scripts/build-rpm.sh. Each file must be listed in the
+// SBOM by its SHA-256. Check it with `attest verify -type sbom`.
+func cmdAttestSBOM(args []string) error {
+	fs := flag.NewFlagSet("attest sbom", flag.ExitOnError)
+	key := fs.String("key", "", "release signing key")
+	sbomPath := fs.String("sbom", "", "CycloneDX SBOM that lists the files")
+	out := fs.String("o", "", "attestation bundle to write (.intoto.jsonl)")
+	fs.Parse(args)
+	if *key == "" || *sbomPath == "" || *out == "" || fs.NArg() == 0 {
+		return errors.New("usage: govcode attest sbom -key <release.key> -sbom <sbom.cdx.json> -o <file.intoto.jsonl> <file> [file ...]")
+	}
+	sbom, err := os.ReadFile(*sbomPath)
+	if err != nil {
+		return err
+	}
+	var subs []supply.Subject
+	for _, f := range fs.Args() {
+		sum, _, err := modelpin.HashFile(f)
+		if err != nil {
+			return err
+		}
+		if !strings.Contains(string(sbom), `"`+sum+`"`) {
+			return fmt.Errorf("%s (sha256 %s) is not listed in %s", f, sum[:16], *sbomPath)
+		}
+		subs = append(subs, supply.Subject{Name: filepath.Base(f), Digest: map[string]string{"sha256": sum}})
+	}
+	s, err := sign.LoadSigner(*key)
+	if err != nil {
+		return err
+	}
+	st, err := supply.SBOMStatement(sbom, subs)
+	if err != nil {
+		return err
+	}
+	line, err := supply.SignStatement(s, st)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(*out, line, 0o644); err != nil {
+		return err
+	}
+	fmt.Printf("wrote %s (%d subjects, key %s)\n", *out, len(subs), s.KeyID())
 	return nil
 }
 
