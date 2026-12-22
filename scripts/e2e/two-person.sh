@@ -9,7 +9,7 @@
 # Uses a strict root-owned policy, a chattr +a audit log, bubblewrap, and a
 # deterministic fake model on 127.0.0.1 (scripts/e2e/fake_model.py).
 #
-# On a STIG-hardened host (docs/DEPLOYMENT.md, "STIG-hardened RHEL 9"):
+# On a STIG-hardened host (docs/DEPLOYMENT.md, "STIG-hardened RHEL 8 and 9"):
 #   GOVCODE_E2E_DIR=/srv/...    workspace parent; /tmp is mounted noexec there
 #   GOVCODE_E2E_BIN=/usr/bin/govcode   the RPM-installed binary (fapolicyd trusts it)
 #   GOVCODE_E2E_HOST=1          policy also requires kernel FIPS mode and SELinux enforcing
