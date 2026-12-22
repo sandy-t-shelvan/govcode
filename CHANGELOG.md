@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Tested on a STIG-hardened RHEL 9.9 host (FIPS mode, SELinux enforcing, fapolicyd): signed RPMs install, `govcode verify` passes, two-person test 33/33. DEPLOYMENT.md has the settings the STIG needs and the rules that still fail (GOV-39).
+- `scripts/e2e/two-person.sh` runs on STIG hosts: `GOVCODE_E2E_DIR`, `GOVCODE_E2E_BIN` and `GOVCODE_E2E_HOST` move the workspace off `noexec` `/tmp`, use the RPM binary and require FIPS and SELinux; it also sets its own umask and accepts a fapolicyd refusal of the tampered binary (GOV-39).
+
 ## 0.4.1 (2026-12-21)
 
 Three more security fixes (GOV-64, GOV-67, GOV-68), llama.cpp as the default model server behind the verified launcher (GOV-60), and the first run of the pinned Devstral model through that unit (GOV-59).
