@@ -8,10 +8,17 @@
 # alice = proposer, bob = approver, carol = valid user who is not an approver.
 # Uses a strict root-owned policy, a chattr +a audit log, bubblewrap, and a
 # deterministic fake model on 127.0.0.1 (scripts/e2e/fake_model.py).
+#
+# On a STIG-hardened host (docs/DEPLOYMENT.md, "STIG-hardened RHEL 9"):
+#   GOVCODE_E2E_DIR=/srv/...    workspace parent; /tmp is mounted noexec there
+#   GOVCODE_E2E_BIN=/usr/bin/govcode   the RPM-installed binary (fapolicyd trusts it)
+#   GOVCODE_E2E_HOST=1          policy also requires kernel FIPS mode and SELinux enforcing
 set -uo pipefail
+umask 022   # STIG hosts give root umask 077; the test users must read the trust material
 REL=$(cd "${1:?release dir}" && pwd); RELKEY=${2:?release key}
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
-W=$(mktemp -d /tmp/govcode-e2e.XXXXXX); chmod 755 "$W"
+W=$(mktemp -d "${GOVCODE_E2E_DIR:-/tmp}/govcode-e2e.XXXXXX"); chmod 755 "$W"
+HOST=; [ -n "${GOVCODE_E2E_HOST:-}" ] && HOST='"host": {"require_fips": true, "require_selinux": true},'
 G=govcode-e2e; PORT=18080
 pass=0; fail=0
 ok()   { echo "  PASS  $*"; pass=$((pass+1)); }
@@ -34,7 +41,7 @@ cp "$REL/bin/govcode" $W/opt/bin/govcode; chmod 755 $W/opt/bin/govcode
 # govcode writes its own files under umask 007, so cp would leave them 0640.
 install -m 644 "$REL/manifest.json" "$REL/manifest.json.sig" $W/etc/trust/
 install -m 644 "${RELKEY%.key}.pub" $W/etc/trust/release.pub
-GC=$W/opt/bin/govcode
+GC=${GOVCODE_E2E_BIN:-$W/opt/bin/govcode}
 
 $GC keygen -o $W/etc/trust/models.key >/dev/null
 cat > $W/models/models.lock.json <<JSON
@@ -49,7 +56,7 @@ cp -r "$ROOT/eval/tasks/01-c-buffer-overflow/repo/." $W/repo/
 git -C $W/repo init -q -b main && git -C $W/repo config core.sharedRepository group
 git -C $W/repo add -A && git -C $W/repo -c user.name=root -c user.email=root@localhost commit -qm baseline
 chgrp -R $G $W/repo && chmod -R g+rwX $W/repo && find $W/repo -type d -exec chmod g+s {} +
-for u in alice bob carol; do runuser -u $u -- git config --global --add safe.directory $W/repo; done
+for u in alice bob carol; do runuser -u $u -- git -C / config --global --add safe.directory $W/repo; done
 
 chgrp $G $W/state $W/state/audit && chmod 2770 $W/state $W/state/audit
 install -m 660 -g $G /dev/null $W/state/audit/log.jsonl
@@ -78,6 +85,7 @@ cat > $W/etc/policy.json <<JSON
   "sandbox": {"mode": "required"},
   "trust": {"enforce": "strict", "release_keys": ["$W/etc/trust/release.pub"], "release_manifest": "$W/etc/trust/manifest.json",
             "model_keys": ["$W/etc/trust/models.pub"], "keyring_dir": "$W/keys"},
+  $HOST
   "audit": {"require_append_only": true},
   "analysis": {"required": true, "analyzers": [{"name": "gcc-c89", "extensions": [".c", ".h"],
                "command": "gcc -fsyntax-only -std=c89 -pedantic -Wall -Wextra", "fail_on": ": (error|warning):"}]}
@@ -146,7 +154,9 @@ fi
 
 echo "== supply chain"
 cp $GC $W/opt/bin/govcode-tampered && printf '\0' >> $W/opt/bin/govcode-tampered && chmod 755 $W/opt/bin/govcode-tampered
-expect_fail "tampered binary refuses to run in strict mode" "not in the signed release manifest" as alice "$W/opt/bin/govcode-tampered verify"
+# fapolicyd (STIG) may refuse the untrusted copy before govcode's own check runs.
+refused="not in the signed release manifest"; systemctl is-active -q fapolicyd 2>/dev/null && refused="Operation not permitted\|$refused"
+expect_fail "tampered binary refuses to run in strict mode" "$refused" as alice "$W/opt/bin/govcode-tampered verify"
 cp $W/models/models.lock.json $W/models/lock.bak; sed -i 's/16384/16385/' $W/models/models.lock.json
 expect_fail "tampered model lock is refused" "does not verify" as alice "$GC verify"
 cp $W/models/lock.bak $W/models/models.lock.json

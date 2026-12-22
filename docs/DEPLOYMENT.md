@@ -61,7 +61,7 @@ The RPMs install:
 
 Add proposers and approvers to the `govcode` group, and set `state_dir` to `/var/lib/govcode` and `audit.require_append_only` to `true`. With a release key, `build-rpm.sh` also writes a signed `SHA256SUMS` over the RPMs.
 
-**User namespaces (bubblewrap).** The command sandbox needs unprivileged user namespaces. The RHEL 8 STIG includes a rule that disables them (`user.max_user_namespaces = 0`) unless the system has a documented need. You have two choices:
+**User namespaces (bubblewrap).** The command sandbox needs unprivileged user namespaces. The RHEL 8 and RHEL 9 STIGs include a rule that disables them (`user.max_user_namespaces = 0`) unless the system has a documented need. OpenSCAP reports the RHEL 9 rule but does not change the value, so set it yourself either way. You have two choices:
 
 - Document the need and set the value, for example in `/etc/sysctl.d/90-govcode.conf`:
 
@@ -76,7 +76,39 @@ The SELinux module labels `/etc/govcode` as `govcode_conf_t` (read-only for `use
 
 On a STIG-hardened host set `"host": {"require_fips": true, "require_selinux": true}`. govcode then refuses to start unless kernel FIPS mode is on (`fips-mode-setup --check`), the binary is a FIPS-mode release build, and SELinux is enforcing.
 
-> **Status:** the RPM build, the binary-hash check and the SELinux module compile are tested in CI on Ubuntu. Installing and running on a STIG-hardened RHEL host with FIPS and SELinux enforcing **has not been done yet** (GOV-39). Report AVC denials from `ausearch -m avc -c govcode`.
+### STIG-hardened RHEL 9
+
+Tested on RHEL 9.9 with the DISA STIG profile applied by OpenSCAP (`scap-security-guide` 0.1.83, profile `xccdf_org.ssgproject.content_profile_stig`), kernel FIPS mode on, SELinux enforcing, and fapolicyd 2.0.1 in its default deny-by-default configuration (GOV-39). With the settings below, the 0.4.1 RPMs install, `rpm -V` is clean, `govcode verify` passes with `require_fips` and `require_selinux`, `scripts/e2e/two-person.sh` passes 33/33, and govcode caused no SELinux (AVC) denials. RHEL 8 has not been tested.
+
+What the STIG changes for govcode:
+
+- **Sign the RPMs.** The STIG sets `localpkg_gpgcheck=1`, so `dnf` refuses unsigned packages (`GPG check FAILED`). Sign them with the site key (`rpmsign --addsign`) and import its public key on the target (`rpm --import`).
+- **Install from the RPM, not the tarball.** fapolicyd runs only files the RPM database knows, and `/home`, `/tmp` and `/dev/shm` are mounted `noexec`. A `govcode` binary copied from the release tarball is refused (`Operation not permitted`). Do the checks in section 1 on the transfer workstation.
+- **Keep the repository and the state directory off `noexec` mounts.** The agent builds and runs tests in `<state_dir>/worktrees/`. Use `/srv/...` and `/var/lib/govcode` as in section 4, not `/home` or `/tmp`.
+- **User namespaces.** See above. Tested: with `0`, `govcode verify` fails on `sandbox`; with `1024`, it passes.
+- **Root's umask is 077.** Install trust material with explicit modes (`install -m 644`) as in sections 5 and 6; a file that `cp` creates is unreadable to developers.
+
+**fapolicyd and the sandbox.** With the default configuration, fapolicyd does not see files opened or run inside the govcode sandbox: it watches the host's mount points, and bubblewrap gives each command its own. A program the model builds in a worktree therefore runs under the sandbox's controls (no network, read-only system directories, only the worktree writable), not under fapolicyd's allowlist. Outside the sandbox fapolicyd still applies: it refused a tampered copy of govcode before govcode's own manifest check ran. Record this in the SSP.
+
+Do **not** set `allow_filesystem_mark = 1` in `/etc/fapolicyd/fapolicyd.conf` to extend fapolicyd into the sandbox. With fapolicyd 2.0.1 and `/usr` on its own file system, files opened through bubblewrap's mounts were reported under the wrong path (`/bin/bash` for `/usr/bin/bash`), judged untrusted, and the decision was cached for the file: after one sandboxed command, non-root users could not start `bash` until fapolicyd was restarted, and agent builds failed.
+
+**Rules that still fail.** After `oscap xccdf eval --remediate` and a reboot, a fresh scan of the test host scored 95.3% with these failures. None comes from the govcode RPMs.
+
+| Rule | Reason | Who fixes it |
+|---|---|---|
+| `sysctl_user_max_user_namespaces_no_remediation` | The govcode sandbox needs user namespaces | Documented deviation (above) |
+| `partition_for_var_log`, `partition_for_var_log_audit`, `partition_for_var_tmp` | Disk layout of the cloud test image | Site: partition at install |
+| `grub2_password`, `grub2_admin_username`, `accounts_authorized_local_users`, `selinux_context_elevation_for_sudo`, `sssd_enable_certmap`, `network_configure_name_resolution` | Need site values: boot password, user list, sudo roles, CAC mapping, a second DNS server | Site |
+| `aide_scan_notification`, `postfix_prevent_unrestricted_relay`, `configure_usbguard_auditbackend` | The remediation installed AIDE, postfix and USBGuard after checking these rules | Site; a second remediation pass should fix them (not tried) |
+| `file_permission_user_init_files_root` | Dotfiles of the test users that `two-person.sh` creates | Test host only |
+
+**Acceptance test on a STIG host.** As root on a disposable host with the RPMs installed and `gcc` and `make` present (the test task is C):
+
+```bash
+mkdir -p /srv/govcode-e2e && GOVCODE_E2E_DIR=/srv/govcode-e2e GOVCODE_E2E_BIN=/usr/bin/govcode GOVCODE_E2E_HOST=1 bash scripts/e2e/two-person.sh govcode-0.4.1 release.key
+```
+
+The variables move the workspace off `/tmp`, use the RPM-installed binary, and add the FIPS and SELinux requirements to the test policy. If you harden a cloud VM to repeat this, give the admin user a password and add it to `wheel` first: the STIG removes cloud-init's passwordless `sudo` entry.
 
 ### Any Linux: tarball
 
