@@ -127,7 +127,7 @@ func (r *Runner) RunWith(ctx context.Context, command string, timeout time.Durat
 	sandbox := "none"
 	if r.bwrap != "" {
 		sandbox = "bubblewrap"
-		args := []string{"--die-with-parent", "--new-session", "--unshare-all", "--clearenv",
+		args := []string{"--die-with-parent", "--new-session", "--unshare-all",
 			"--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"}
 		for _, p := range append(append([]string{}, defaultRO...), r.ExtraRO...) {
 			if _, err := os.Stat(p); err == nil {
@@ -192,6 +192,10 @@ func (r *Runner) RunWith(ctx context.Context, command string, timeout time.Durat
 			args = append(args, "--", r.shell, "-c", command)
 			cmd = exec.CommandContext(ctx, r.bwrap, args...)
 		}
+		// bubblewrap hands its own environment to the command, so start it with
+		// none; only the --setenv values above get through. This replaces
+		// --clearenv, which bubblewrap 0.4 (RHEL 8) does not have.
+		cmd.Env = []string{}
 	} else {
 		cmd = exec.CommandContext(ctx, r.shell, "-c", command)
 		cmd.Dir = r.Worktree
