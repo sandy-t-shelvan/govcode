@@ -2,13 +2,31 @@
 
 ## Unreleased
 
-- The llama.cpp unit ran on a STIG-hardened RHEL 9.9 host (SELinux enforcing, fapolicyd): it serves on loopback, refuses an edited lock, and a real task produced a ready proposal, with no SELinux denials. DEPLOYMENT.md: build `llama-server` static, set model file modes explicitly (`chmod -R a=rX`; a root umask of 077 left them unreadable to the server), and record a source-built `llama-server` in fapolicyd's trust database (GOV-70).
-- Security: the command sandbox now works on RHEL 8. Its bubblewrap 0.4.0 has no `--clearenv`, so every sandboxed command failed there while `govcode verify` passed. govcode now starts bubblewrap with an empty environment instead (GOV-39).
-- Tested on a STIG-hardened RHEL 8.10 host (FIPS, SELinux enforcing, fapolicyd 1.3.2): RPMs built there install, two-person test 33/33. DEPLOYMENT.md now covers RHEL 8 and 9, and gives a fapolicyd rule so govcode and git can open Python, Perl and other scripting-language sources, which the default rules refuse to non-root users (GOV-39).
-- The RPMs are in a signed SBOM: `scripts/build-rpm.sh` with the release key writes `sbom.cdx.json` (the release SBOM plus the RPMs) and `sbom.intoto.jsonl`; check each RPM with `govcode attest verify -type sbom`. New `govcode sbom -rpm` and `govcode attest sbom` (refuses a file the SBOM does not list) (GOV-39).
-- `build-rpm.sh` signs the RPMs with the site key when `GOVCODE_RPM_GPG_NAME` is set, before it hashes them. Signing afterwards, as the docs said before, changed the files and broke `SHA256SUMS` (GOV-39).
-- Tested on a STIG-hardened RHEL 9.9 host (FIPS mode, SELinux enforcing, fapolicyd): signed RPMs install, `govcode verify` passes, two-person test 33/33. DEPLOYMENT.md has the settings the STIG needs and the rules that still fail (GOV-39).
+## 0.4.2 (2026-12-22)
+
+A fix that lets the command sandbox run on RHEL 8, the RPMs in a signed SBOM, and the first runs on STIG-hardened RHEL 8 and 9 hosts, including the llama.cpp model server (GOV-39, GOV-70).
+
+**Signing.** This tag ships no signed artifacts. Build and sign it on the site's controlled build host with the site release key (docs/SUPPLY_CHAIN.md):
+
+    scripts/build-release.sh 0.4.2 /secure/release.key
+
+The build is reproducible, so `bin/govcode` must match the SHA-256 recorded for this tag in the tag message.
+
+**Upgrade notes.** On RHEL 8, earlier releases could not run any sandboxed command; use 0.4.2 there. Build RPMs with `GOVCODE_RPM_GPG_NAME` set instead of running `rpmsign` afterwards, and check each RPM against `sbom.intoto.jsonl`. On a STIG-hardened host, follow DEPLOYMENT.md, "STIG-hardened RHEL 8 and 9": it lists the fapolicyd, user-namespace, file-mode and mount settings govcode needs. Policies are not changed.
+
+### Fixes
+- The command sandbox runs on RHEL 8. Its bubblewrap 0.4.0 has no `--clearenv`, which govcode passed on every command, so every sandboxed command failed there while `govcode verify` passed. govcode now starts bubblewrap with an empty environment instead; the command still sees only the variables govcode sets (GOV-39).
+
+### Behaviour changes
+- `scripts/build-rpm.sh` signs the RPMs with the site key when `GOVCODE_RPM_GPG_NAME` is set, before it hashes them. Signing afterwards, as the docs said before, changed the files and broke `SHA256SUMS` (GOV-39).
+
+### Additions
+- The RPMs are in a signed SBOM: with the release key, `scripts/build-rpm.sh` writes `sbom.cdx.json` (the release SBOM plus the RPMs) and `sbom.intoto.jsonl`; check each RPM with `govcode attest verify -type sbom`. New `govcode sbom -rpm` and `govcode attest sbom`, which refuses a file the SBOM does not list (GOV-39).
 - `scripts/e2e/two-person.sh` runs on STIG hosts: `GOVCODE_E2E_DIR`, `GOVCODE_E2E_BIN` and `GOVCODE_E2E_HOST` move the workspace off `noexec` `/tmp`, use the RPM binary and require FIPS and SELinux; it also sets its own umask and accepts a fapolicyd refusal of the tampered binary (GOV-39).
+
+### Tested and documented
+- STIG-hardened RHEL 9.9 and RHEL 8.10 hosts (DISA STIG via OpenSCAP, FIPS mode, SELinux enforcing, fapolicyd): RPMs built on each host install, `govcode verify` passes, the two-person test passes 33/33, and govcode causes no SELinux denials. DEPLOYMENT.md, "STIG-hardened RHEL 8 and 9", lists what the STIG changes for govcode; a fapolicyd rule so govcode and git can open Python, Perl and other scripting-language sources, which the default rules refuse to non-root users; why fapolicyd does not cover the sandbox and why `allow_filesystem_mark = 1` must not be used; and the STIG rules that still fail (GOV-39).
+- The llama.cpp unit on the STIG-hardened RHEL 9 host: it serves on loopback, refuses an edited lock, and a real task produced a ready proposal, with no SELinux denials. DEPLOYMENT.md: build `llama-server` static, set model file modes explicitly (`chmod -R a=rX`; a root umask of 077 left them unreadable to the server), and record a source-built `llama-server` in fapolicyd's trust database (GOV-70).
 
 ## 0.4.1 (2026-12-21)
 

@@ -21,6 +21,7 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | GOV-11 SDLC and CI gates | GOV-15 CI gates, GOV-16 fuzzing, GOV-17 PR process | Done (PR #2). Fuzzing found 2 bugs; govulncheck found 36 vulnerabilities in Go 1.24.7, fixed by moving to 1.27.4 |
 | | GOV-63 Go 1.27.5, GOV-62 release v0.4.0 | Done (PRs [#49](https://github.com/sandy-t-shelvan/govcode/pull/49), [#53](https://github.com/sandy-t-shelvan/govcode/pull/53)): 1.27.5 fixes four standard-library vulnerabilities in 1.27.4; tags `v0.3.0` and `v0.4.0` record the reproducible binary's SHA-256 |
 | | GOV-69 release v0.4.1 | Done: GOV-59, GOV-60, GOV-61, GOV-64, GOV-67 and GOV-68; tag `v0.4.1` records the reproducible binary's SHA-256 |
+| | GOV-71 release v0.4.2 | Done: GOV-39 (sandbox on RHEL 8, RPMs in a signed SBOM, STIG-hardened RHEL 8 and 9) and GOV-70; tag `v0.4.2` records the reproducible binary's SHA-256 |
 | GOV-12 Agent features | GOV-18 permission rules | Done (PR #3) |
 | | GOV-19 plan mode, GOV-20 hooks, GOV-21 project memory | Done (PR #4) |
 | | GOV-23 streaming | Done (PR #6) |
