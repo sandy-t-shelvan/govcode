@@ -134,7 +134,7 @@ The variables move the workspace off `/tmp`, use the RPM-installed binary, and a
 ### Any Linux: tarball
 
 ```bash
-install -d -m 755 /opt/govcode/bin /opt/govcode/models /etc/govcode/trust /etc/govcode/keys
+install -d -m 755 /opt/govcode /opt/govcode/bin /opt/govcode/models /etc/govcode/trust /etc/govcode/keys
 ```
 
 ```bash
@@ -150,8 +150,10 @@ install -m 644 /media/xfer/release.pub /media/xfer/models.pub /etc/govcode/trust
 ```
 
 ```bash
-cp -r /media/xfer/models/. /opt/govcode/models/ && chmod -R a-w /opt/govcode/models
+cp -r /media/xfer/models/. /opt/govcode/models/ && chmod -R a=rX /opt/govcode/models
 ```
+
+`a=rX` leaves the models readable by everyone and writable by no one. Set the modes explicitly: under the root umask of 077 that STIG-hardened hosts use, `cp` leaves files only root can read, and the model server's dynamic user then fails with `lstat /opt/govcode/models: permission denied`.
 
 System dependencies (listed in the SBOM): `git` ≥ 2.38, `bubblewrap`, `bash`, the model server, and your compilers (gcc/g++, GNAT, GnuCOBOL, gfortran). bubblewrap needs unprivileged user namespaces (`sysctl kernel.unprivileged_userns_clone=1` on Debian-family systems; on RHEL check `user.max_user_namespaces`). If the policy has `read_file` deny or ask rules, bubblewrap must also support `--args` and `--remount-ro`, which govcode uses to hide protected files from commands (SECURITY.md §2a). `govcode verify` reports this as `sandbox hiding` (it must be PASS). On a bubblewrap without them, commands are refused rather than run with protected files visible. On the site host, confirm with `bwrap --help | grep -E -- '--args|--remount-ro'`.
 
@@ -161,7 +163,13 @@ Serve Devstral with **llama.cpp** or **vLLM**. On the same Devstral-Small-2507 w
 
 ### llama.cpp (default)
 
-Install `llama-server` (the tag pinned in `deploy/llamacpp/serve.sh`) and `jq` on the host. The RPM installs `govcode-llamacpp.service`, not enabled; from the tarball, copy `deploy/` to `/usr/share/govcode/deploy` and the unit to `/etc/systemd/system/`.
+Install `llama-server` (the tag pinned in `deploy/llamacpp/serve.sh`) and `jq` on the host. Build `llama-server` as one static binary; with llama.cpp's default shared libraries it depends on files in the build directory:
+
+```bash
+cmake -S llama.cpp -B build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF -DBUILD_SHARED_LIBS=OFF && cmake --build build -j --target llama-server && install -m 755 build/bin/llama-server /usr/local/bin/
+```
+
+ The RPM installs `govcode-llamacpp.service`, not enabled; from the tarball, copy `deploy/` to `/usr/share/govcode/deploy` and the unit to `/etc/systemd/system/`.
 
 ```bash
 systemctl daemon-reload && systemctl enable --now govcode-llamacpp
@@ -182,6 +190,12 @@ GOVCODE_LLAMACPP_TUNING=--gpu-layers 99
 Port 8080 on loopback must be free: the launcher does not take another port, and the unit fails with `couldn't bind HTTP server socket` if another server holds it. `llama-server` has no API key, so any local user or process on the host can query the model on that port; keep other users off the model host, as for Ollama.
 
 The model directory and the key must be readable by other users, and writable only by administrators. For a GPU, the dynamic user needs access to the device nodes; where they are restricted to a group, add `SupplementaryGroups=video render` in a drop-in.
+
+**On a STIG-hardened host** (RHEL 9.9 with SELinux enforcing and fapolicyd, GOV-70) the unit starts, verifies the lock, serves on loopback and refuses an edited lock, with no SELinux denials. fapolicyd does not check the programs it starts: the unit's hardening (`ProtectSystem=strict`, `PrivateTmp`) gives it its own mounts, as bubblewrap does for commands. A `llama-server` built from source is not in the RPM database, so it runs under the unit while fapolicyd refuses it to users outside. Record it as an approved exception: install it from a site-signed RPM, or add it to the trust database:
+
+```bash
+fapolicyd-cli --file add /usr/local/bin/llama-server && fapolicyd-cli --update
+```
 
 In the policy, set `model.backend` to `openai` and `model.endpoint` to `http://127.0.0.1:8080/v1`, as `deploy/policy.example.json` does, and leave the Ollama-only `model.verify_digest` off. This policy setting does not affect the launcher signature check.
 
