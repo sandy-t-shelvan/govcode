@@ -84,9 +84,11 @@ The SELinux module labels `/etc/govcode` as `govcode_conf_t` (read-only for `use
 
 On a STIG-hardened host set `"host": {"require_fips": true, "require_selinux": true}`. govcode then refuses to start unless kernel FIPS mode is on (`fips-mode-setup --check`), the binary is a FIPS-mode release build, and SELinux is enforcing.
 
-### STIG-hardened RHEL 9
+### STIG-hardened RHEL 8 and 9
 
-Tested on RHEL 9.9 with the DISA STIG profile applied by OpenSCAP (`scap-security-guide` 0.1.83, profile `xccdf_org.ssgproject.content_profile_stig`), kernel FIPS mode on, SELinux enforcing, and fapolicyd 2.0.1 in its default deny-by-default configuration (GOV-39). With the settings below, the 0.4.1 RPMs install, `rpm -V` is clean, `govcode verify` passes with `require_fips` and `require_selinux`, `scripts/e2e/two-person.sh` passes 33/33, and govcode caused no SELinux (AVC) denials. RHEL 8 has not been tested.
+Tested on RHEL 9.9 and RHEL 8.10 with the DISA STIG profile applied by OpenSCAP (`scap-security-guide` 0.1.83, profile `xccdf_org.ssgproject.content_profile_stig`), kernel FIPS mode on, SELinux enforcing, and fapolicyd (2.0.1 on RHEL 9, 1.3.2 on RHEL 8) in its default deny-by-default configuration (GOV-39). On each, with the settings below, RPMs built on that host install, `rpm -V` is clean, `govcode verify` passes with `require_fips` and `require_selinux`, `scripts/e2e/two-person.sh` passes 33/33, and govcode caused no SELinux (AVC) denials.
+
+**RHEL 8 needs govcode 0.4.2 or later.** RHEL 8 ships bubblewrap 0.4.0, which lacks the `--clearenv` option that earlier releases passed, so every sandboxed command failed (`bwrap: Unknown option --clearenv`) while `govcode verify` still passed.
 
 What the STIG changes for govcode:
 
@@ -96,19 +98,30 @@ What the STIG changes for govcode:
 - **User namespaces.** See above. Tested: with `0`, `govcode verify` fails on `sandbox`; with `1024`, it passes.
 - **Root's umask is 077.** Install trust material with explicit modes (`install -m 644`) as in sections 5 and 6; a file that `cp` creates is unreadable to developers.
 
-**fapolicyd and the sandbox.** With the default configuration, fapolicyd does not see files opened or run inside the govcode sandbox: it watches the host's mount points, and bubblewrap gives each command its own. A program the model builds in a worktree therefore runs under the sandbox's controls (no network, read-only system directories, only the worktree writable), not under fapolicyd's allowlist. Outside the sandbox fapolicyd still applies: it refused a tampered copy of govcode before govcode's own manifest check ran. Record this in the SSP.
+**Scripting-language source files.** fapolicyd's default rules (`70-trusted-lang.rules`) refuse every non-root process any access to an untrusted file that libmagic classifies as Python, Perl, Ruby, JavaScript or a similar language (`%languages`), even reading it. govcode reads and edits repository files in its own process and git commits them, so both fail with `Operation not permitted` on such files (tested with a Python file; C sources are not affected). For the same reason a developer's `git init` fails copying git's sample hooks; use `git init --template=`. Allow govcode and git, and nothing else, to open these files in the repositories and the state directory, in `/etc/fapolicyd/rules.d/65-govcode.rules`:
+
+```
+allow perm=open exe=/usr/bin/govcode : dir=/srv/git/work/ ftype=%languages
+allow perm=open exe=/usr/bin/git : dir=/srv/git/work/ ftype=%languages
+allow perm=open exe=/usr/bin/govcode : dir=/var/lib/govcode/ ftype=%languages
+allow perm=open exe=/usr/bin/git : dir=/var/lib/govcode/ ftype=%languages
+```
+
+Then run `fagenrules --load`. Tested on RHEL 8: govcode and git open the file; `cat` and `python3` run by the user are still refused. When you test fapolicyd changes, wait for `Starting to listen for events` in its log: `systemctl is-active` reports it active slightly earlier, and nothing is checked in between.
+
+**fapolicyd and the sandbox.** With the default configuration (both versions tested), fapolicyd does not see files opened or run inside the govcode sandbox: it watches the host's mount points, and bubblewrap gives each command its own. A program the model builds in a worktree therefore runs under the sandbox's controls (no network, read-only system directories, only the worktree writable), not under fapolicyd's allowlist. Outside the sandbox fapolicyd still applies: it refused a tampered copy of govcode before govcode's own manifest check ran. Record this in the SSP.
 
 Do **not** set `allow_filesystem_mark = 1` in `/etc/fapolicyd/fapolicyd.conf` to extend fapolicyd into the sandbox. With fapolicyd 2.0.1 and `/usr` on its own file system, files opened through bubblewrap's mounts were reported under the wrong path (`/bin/bash` for `/usr/bin/bash`), judged untrusted, and the decision was cached for the file: after one sandboxed command, non-root users could not start `bash` until fapolicyd was restarted, and agent builds failed.
 
-**Rules that still fail.** After `oscap xccdf eval --remediate` and a reboot, a fresh scan of the test host scored 95.3% with these failures. None comes from the govcode RPMs.
+**Rules that still fail.** After `oscap xccdf eval --remediate` and a reboot, fresh scans scored 95.3% (RHEL 9) and 92.9% (RHEL 8) with these failures. None comes from the govcode RPMs.
 
 | Rule | Reason | Who fixes it |
 |---|---|---|
 | `sysctl_user_max_user_namespaces_no_remediation` | The govcode sandbox needs user namespaces | Documented deviation (above) |
 | `partition_for_var_log`, `partition_for_var_log_audit`, `partition_for_var_tmp` | Disk layout of the cloud test image | Site: partition at install |
-| `grub2_password`, `grub2_admin_username`, `accounts_authorized_local_users`, `selinux_context_elevation_for_sudo`, `sssd_enable_certmap`, `network_configure_name_resolution` | Need site values: boot password, user list, sudo roles, CAC mapping, a second DNS server | Site |
+| `grub2_password`, `grub2_admin_username` (RHEL 8: `grub2_uefi_password`, `grub2_uefi_admin_username`), `accounts_authorized_local_users`, `selinux_context_elevation_for_sudo`, `sssd_enable_certmap`, `network_configure_name_resolution`; RHEL 8 also `chronyd_server_directive`, `set_firewalld_default_zone` | Need site values: boot password, user list, sudo roles, CAC mapping, a second DNS server, time servers, firewall zone | Site |
 | `aide_scan_notification`, `postfix_prevent_unrestricted_relay`, `configure_usbguard_auditbackend` | The remediation installed AIDE, postfix and USBGuard after checking these rules | Site; a second remediation pass should fix them (not tried) |
-| `file_permission_user_init_files_root` | Dotfiles of the test users that `two-person.sh` creates | Test host only |
+| `file_permission_user_init_files_root`; RHEL 8 also `dir_perms_world_writable_sticky_bits`, `accounts_password_all_shadowed_sha512` | Dotfiles of the test users that `two-person.sh` creates; a probe directory left by the test; the cloud admin account (not investigated) | Test host only |
 
 **Acceptance test on a STIG host.** As root on a disposable host with the RPMs installed and `gcc` and `make` present (the test task is C):
 

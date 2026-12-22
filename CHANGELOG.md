@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Security: the command sandbox now works on RHEL 8. Its bubblewrap 0.4.0 has no `--clearenv`, so every sandboxed command failed there while `govcode verify` passed. govcode now starts bubblewrap with an empty environment instead (GOV-39).
+- Tested on a STIG-hardened RHEL 8.10 host (FIPS, SELinux enforcing, fapolicyd 1.3.2): RPMs built there install, two-person test 33/33. DEPLOYMENT.md now covers RHEL 8 and 9, and gives a fapolicyd rule so govcode and git can open Python, Perl and other scripting-language sources, which the default rules refuse to non-root users (GOV-39).
 - The RPMs are in a signed SBOM: `scripts/build-rpm.sh` with the release key writes `sbom.cdx.json` (the release SBOM plus the RPMs) and `sbom.intoto.jsonl`; check each RPM with `govcode attest verify -type sbom`. New `govcode sbom -rpm` and `govcode attest sbom` (refuses a file the SBOM does not list) (GOV-39).
 - `build-rpm.sh` signs the RPMs with the site key when `GOVCODE_RPM_GPG_NAME` is set, before it hashes them. Signing afterwards, as the docs said before, changed the files and broke `SHA256SUMS` (GOV-39).
 - Tested on a STIG-hardened RHEL 9.9 host (FIPS mode, SELinux enforcing, fapolicyd): signed RPMs install, `govcode verify` passes, two-person test 33/33. DEPLOYMENT.md has the settings the STIG needs and the rules that still fail (GOV-39).

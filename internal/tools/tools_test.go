@@ -244,6 +244,55 @@ func TestSandboxIsolation(t *testing.T) {
 	}
 }
 
+func TestSandboxDropsParentEnvironment(t *testing.T) {
+	t.Setenv("GOVCODE_TEST_PARENT_SECRET", "must-not-leak")
+	e := repo(t, map[string]string{"a": "x"})
+	if !e.Runner.Sandboxed() {
+		skipNoBwrap(t)
+	}
+	r := e.Runner.Run(context.Background(), "env", 10*time.Second)
+	if r.ExitCode != 0 {
+		t.Fatalf("env failed in the sandbox: %+v", r)
+	}
+	if strings.Contains(r.Output, "must-not-leak") {
+		t.Fatal("the parent environment reached the sandboxed command")
+	}
+	if !strings.Contains(r.Output, "HOME=/tmp") || !strings.Contains(r.Output, "PATH=/usr/local/sbin:") {
+		t.Fatalf("the sandbox did not get its own environment:\n%s", r.Output)
+	}
+}
+
+// RHEL 8 ships bubblewrap 0.4.0, which has no --clearenv (added in 0.5.0).
+// A stand-in bwrap that rejects it, as an argument or through --args, must
+// still run commands.
+func TestSandboxWorksWithoutClearenv(t *testing.T) {
+	real, err := exec.LookPath("bwrap")
+	if err != nil || exec.Command(real, "--ro-bind", "/", "/", "--unshare-net", "true").Run() != nil {
+		skipNoBwrap(t)
+	}
+	bin := t.TempDir()
+	shim := "#!/bin/sh\n" +
+		"for a in \"$@\"; do [ \"$a\" = --clearenv ] && { echo 'bwrap: Unknown option --clearenv' >&2; exit 1; }; done\n" +
+		"if [ \"$1\" = --args ]; then\n" +
+		"  f=$(mktemp); cat <&3 >\"$f\"\n" +
+		"  if tr '\\0' '\\n' <\"$f\" | grep -qx -- --clearenv; then echo 'bwrap: Unknown option --clearenv' >&2; rm -f \"$f\"; exit 1; fi\n" +
+		"  exec 3<\"$f\"; rm -f \"$f\"\n" +
+		"fi\n" +
+		"exec " + real + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "bwrap"), []byte(shim), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	r, err := NewRunner(SandboxRequired, t.TempDir(), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res := r.Run(context.Background(), "echo sandboxed", 10*time.Second)
+	if res.ExitCode != 0 || !strings.Contains(res.Output, "sandboxed") || res.Sandbox != "bubblewrap" {
+		t.Fatalf("command failed under a bubblewrap without --clearenv: %+v", res)
+	}
+}
+
 func TestTimeoutKillsProcessGroup(t *testing.T) {
 	e := repo(t, map[string]string{"a": "x"})
 	start := time.Now()
