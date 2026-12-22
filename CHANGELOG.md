@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The llama.cpp unit ran on a STIG-hardened RHEL 9.9 host (SELinux enforcing, fapolicyd): it serves on loopback, refuses an edited lock, and a real task produced a ready proposal, with no SELinux denials. DEPLOYMENT.md: build `llama-server` static, set model file modes explicitly (`chmod -R a=rX`; a root umask of 077 left them unreadable to the server), and record a source-built `llama-server` in fapolicyd's trust database (GOV-70).
 - Security: the command sandbox now works on RHEL 8. Its bubblewrap 0.4.0 has no `--clearenv`, so every sandboxed command failed there while `govcode verify` passed. govcode now starts bubblewrap with an empty environment instead (GOV-39).
 - Tested on a STIG-hardened RHEL 8.10 host (FIPS, SELinux enforcing, fapolicyd 1.3.2): RPMs built there install, two-person test 33/33. DEPLOYMENT.md now covers RHEL 8 and 9, and gives a fapolicyd rule so govcode and git can open Python, Perl and other scripting-language sources, which the default rules refuse to non-root users (GOV-39).
 - The RPMs are in a signed SBOM: `scripts/build-rpm.sh` with the release key writes `sbom.cdx.json` (the release SBOM plus the RPMs) and `sbom.intoto.jsonl`; check each RPM with `govcode attest verify -type sbom`. New `govcode sbom -rpm` and `govcode attest sbom` (refuses a file the SBOM does not list) (GOV-39).

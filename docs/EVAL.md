@@ -302,4 +302,4 @@ What the run showed about the deployment:
 
 - Qwen3-Coder-30B-A3B. It is CN-origin and runs only where the AO has granted an exception, so it was not run.
 - Why Ollama scores below llama.cpp on the same GGUF. Matching the tested prompt rendering did not explain the gap, and matching `top_p` and `min_p` did not recover tasks 04 and 09.
-- An air-gapped GPU run on the RHEL target host (GOV-39), and the llama.cpp unit under SELinux enforcing.
+- An air-gapped GPU run on the RHEL target host. The llama.cpp unit has run under SELinux enforcing and fapolicyd on a STIG-hardened RHEL 9.9 host, on CPU (8 vCPU): `govcode model smoke` in 16.4 s with a native tool call, and task 01 produced a ready proposal with tests passing in 424 s (GOV-70).
