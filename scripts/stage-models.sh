@@ -70,8 +70,10 @@ build_llama_cpp() {
   [ "$(git -C "$d" rev-parse HEAD)" = "$(git -C "$d" rev-parse "$LLAMA_CPP_COMMIT^{commit}")" ]
   # The server's embedded web UI is not used (--no-webui) and its prebuilt
   # assets are fetched from a moving "latest" that the pinned commit rejects.
+  # Static, as in DEPLOYMENT.md: a shared-library llama-server loads its
+  # libraries from the build tree, so the installed binary alone fails.
   cmake -S "$d" -B "$d/build" -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF \
-    -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF >/dev/null
+    -DLLAMA_USE_PREBUILT_UI=OFF -DLLAMA_BUILD_UI=OFF -DBUILD_SHARED_LIBS=OFF >/dev/null
   cmake --build "$d/build" -j --target llama-quantize llama-server >/dev/null
   python3 -m venv "$OUT/build/venv"
   "$OUT/build/venv/bin/pip" install -q -r "$d/requirements/requirements-convert_hf_to_gguf.txt"

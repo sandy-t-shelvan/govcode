@@ -98,7 +98,13 @@ What the STIG changes for govcode:
 - **User namespaces.** See above. Tested: with `0`, `govcode verify` fails on `sandbox`; with `1024`, it passes.
 - **Root's umask is 077.** Install trust material with explicit modes (`install -m 644`) as in sections 5 and 6; a file that `cp` creates is unreadable to developers.
 
-**Scripting-language source files.** fapolicyd's default rules (`70-trusted-lang.rules`) refuse every non-root process any access to an untrusted file that libmagic classifies as Python, Perl, Ruby, JavaScript or a similar language (`%languages`), even reading it. govcode reads and edits repository files in its own process and git commits them, so both fail with `Operation not permitted` on such files (tested with a Python file; C sources are not affected). For the same reason a developer's `git init` fails copying git's sample hooks; use `git init --template=`. Allow govcode and git, and nothing else, to open these files in the repositories and the state directory, in `/etc/fapolicyd/rules.d/65-govcode.rules`:
+**Scripting-language source files.** fapolicyd's default rules (`70-trusted-lang.rules`) refuse every non-root process any access to an untrusted file that libmagic classifies as Python, Perl, Ruby, JavaScript or a similar language (`%languages`), even reading it. govcode reads and edits repository files in its own process and git commits them, so both fail with `Operation not permitted` on such files (tested with a Python file; C sources are not affected). For the same reason a developer's `git init` fails copying git's sample hooks; use `git init --template=`. Allow govcode and git, and nothing else, to open these files in the repositories and the state directory. The RPM ships these rules as `/usr/share/govcode/deploy/fapolicyd/65-govcode.rules` but does not install them, because the repository roots are site-specific:
+
+```bash
+install -m 644 /usr/share/govcode/deploy/fapolicyd/65-govcode.rules /etc/fapolicyd/rules.d/
+```
+
+Add two lines for each repository root, as the file's comment shows. With the repository root of section 4, `/etc/fapolicyd/rules.d/65-govcode.rules` then allows:
 
 ```
 allow perm=open exe=/usr/bin/govcode : dir=/srv/git/work/ ftype=%languages
@@ -107,7 +113,7 @@ allow perm=open exe=/usr/bin/govcode : dir=/var/lib/govcode/ ftype=%languages
 allow perm=open exe=/usr/bin/git : dir=/var/lib/govcode/ ftype=%languages
 ```
 
-Then run `fagenrules --load`. Tested on RHEL 8: govcode and git open the file; `cat` and `python3` run by the user are still refused. When you test fapolicyd changes, wait for `Starting to listen for events` in its log: `systemctl is-active` reports it active slightly earlier, and nothing is checked in between.
+Then run `fagenrules --load`. Tested on RHEL 8: govcode and git open the file; `cat` and `python3` run by the user are still refused. Tested on RHEL 9.9 with the shipped file (GOV-72): `govcode verify` run by a developer reported `fapolicyd` WARN before the rules were loaded and PASS after, and `cat` was still refused. `govcode verify` checks this as `fapolicyd`: it opens a Python file in the state directory, reports WARN with this fix if fapolicyd refuses it, and SKIP if fapolicyd is not running. Run it as a developer: the default rules let root open these files with any trusted program. A state directory other than `/var/lib/govcode` needs its own two lines. When you test fapolicyd changes, wait for `Starting to listen for events` in its log: `systemctl is-active` reports it active slightly earlier, and nothing is checked in between.
 
 **fapolicyd and the sandbox.** With the default configuration (both versions tested), fapolicyd does not see files opened or run inside the govcode sandbox: it watches the host's mount points, and bubblewrap gives each command its own. A program the model builds in a worktree therefore runs under the sandbox's controls (no network, read-only system directories, only the worktree writable), not under fapolicyd's allowlist. Outside the sandbox fapolicyd still applies: it refused a tampered copy of govcode before govcode's own manifest check ran. Record this in the SSP.
 
