@@ -18,7 +18,7 @@ const Disclaimer = "CONTRACTOR SELF-ASSESSMENT - NOT AN AUTHORIZATION. Generated
 // scripts/ci/fuzz.sh). TestFuzzTargetsListed keeps this list complete.
 var FuzzTargets = []string{
 	"FuzzAllowlisted", "FuzzDecideNeverAllowsMeta", "FuzzExtractToolCalls", "FuzzFormat", "FuzzJailResolve",
-	"FuzzLoad", "FuzzNonStreamReply", "FuzzOutline", "FuzzRepairJSON", "FuzzScan", "FuzzScanDiff", "FuzzServeInput", "FuzzSniff",
+	"FuzzLoad", "FuzzNonStreamReply", "FuzzOutline", "FuzzParseHostScan", "FuzzRepairJSON", "FuzzScan", "FuzzScanDiff", "FuzzServeInput", "FuzzSniff",
 	"FuzzValidateArgs", "FuzzVerifyAttestation", "FuzzVerifyGarbage",
 }
 
@@ -32,6 +32,7 @@ type Inputs struct {
 	Preflight      []map[string]any // name/status/detail
 	Benchmark      *Benchmark
 	Site           *SiteRuleMap
+	HostScan       *HostScan
 	VEX            map[string]any
 	VEXSummary     *VEXSummary
 	Tests          *TestSummary
@@ -117,6 +118,22 @@ func Write(dir string, in Inputs) ([]string, error) {
 	} else {
 		stigLine = "not generated: pass -stig with the official ASD STIG XCCDF from DISA (govcode ships no STIG content)."
 	}
+	hostLine := "not included: pass -host-scan with the `oscap xccdf eval --results` file of this host."
+	if in.HostScan != nil {
+		hs := head("host-scan")
+		hs["scan"] = in.HostScan
+		if err := put("host/host-scan.json", hs); err != nil {
+			return nil, err
+		}
+		h := in.HostScan
+		var rs []string
+		for k, n := range h.Results {
+			rs = append(rs, fmt.Sprintf("%s %d", k, n))
+		}
+		sort.Strings(rs)
+		hostLine = fmt.Sprintf("%s %s, profile %s, scanned %s: score %.1f of %.0f; %s; failing rules listed.",
+			h.Benchmark, h.BenchmarkVersion, h.Profile, h.Start, h.Score, h.ScoreMax, strings.Join(rs, ", "))
+	}
 	vexLine := "not generated: pass -govulncheck with `govulncheck -json ./...` output."
 	if in.VEX != nil {
 		if err := put("vex.openvex.json", in.VEX); err != nil {
@@ -155,6 +172,7 @@ func Write(dir string, in Inputs) ([]string, error) {
 	fmt.Fprintf(&md, "| DoWI 8430.01 mapping | dowi-8430.01.json | %d rows (verify wording against the official text) |\n", len(DoWI))
 	md.WriteString("| CNSSI 1253 note | cnssi-1253.json | component controls for inheritance |\n")
 	fmt.Fprintf(&md, "| ASD STIG checklist | stig/*.cklb | %s |\n", stigLine)
+	fmt.Fprintf(&md, "| OpenSCAP host scan | host/host-scan.json | %s |\n", hostLine)
 	fmt.Fprintf(&md, "| VEX | vex.openvex.json | %s |\n", vexLine)
 	fmt.Fprintf(&md, "| Tests and fuzzing | tests.json | %s |\n", testLine)
 	fmt.Fprintf(&md, "| Audit sample | audit-sample.json | %s |\n", auditLine)
