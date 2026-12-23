@@ -1,0 +1,20 @@
+# fapolicyd rules for govcode on STIG-hardened RHEL 8 and 9 (docs/DEPLOYMENT.md).
+#
+# fapolicyd's default 70-trusted-lang.rules refuses non-root processes any
+# access to untrusted scripting-language files (%languages: Python, Perl,
+# shell, ...), so govcode cannot read or edit them and git cannot commit them.
+# These rules let govcode and git, and nothing else, open such files in the
+# state directory and in the repositories.
+#
+# Not installed by the RPM: the repository roots are site-specific.
+#   install -m 644 /usr/share/govcode/deploy/fapolicyd/65-govcode.rules /etc/fapolicyd/rules.d/
+# Then add two lines for each repository root, and for a state directory
+# other than /var/lib/govcode (uncomment and edit the example; keep the
+# trailing slash), and run `fagenrules --load`. `govcode verify`, run as a
+# developer, reports the result as `fapolicyd`.
+#
+# allow perm=open exe=/usr/bin/govcode : dir=/srv/git/work/ ftype=%languages
+# allow perm=open exe=/usr/bin/git : dir=/srv/git/work/ ftype=%languages
+
+allow perm=open exe=/usr/bin/govcode : dir=/var/lib/govcode/ ftype=%languages
+allow perm=open exe=/usr/bin/git : dir=/var/lib/govcode/ ftype=%languages
