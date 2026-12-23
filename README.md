@@ -96,7 +96,7 @@ For a classified deployment (strict mode, two-person rule, root-owned policy and
 | `govcode sbom`, `aibom`, `manifest`, `sign` | release engineer | Supply-chain artifacts. |
 | `govcode model verify \| smoke` | admin | Checks staged weights against the lock; tests one tool call against the server. |
 | `govcode eval` | evaluator | Measures tool calls and task success on the 10 legacy tasks. |
-| `govcode ato -o <dir> [-stig xccdf] [-govulncheck f] [-test-json f]` | ISSM | ATO evidence package: 800-53 statements, DoWI 8430.01 mapping, STIG checklist, VEX, test and audit summaries. A self-assessment, not an authorization. |
+| `govcode ato -o <dir> [-stig xccdf] [-host-scan f] [-govulncheck f] [-test-json f]` | ISSM | ATO evidence package: 800-53 statements, DoWI 8430.01 mapping, STIG checklist, OpenSCAP host scan, VEX, test and audit summaries. A self-assessment, not an authorization. |
 | `govcode serve --stdio` | VS Code extension | JSON-RPC over stdin/stdout for the editor UI; no sockets. |
 
 ## Documentation

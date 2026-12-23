@@ -14,26 +14,41 @@ govulncheck -json ./... > vuln.json
 go test -json ./... > tests.json
 ```
 
+On a RHEL host, scan the host itself as root (use `ssg-rhel8-ds.xml` on RHEL 8):
+
 ```bash
-govcode ato -o /secure/ato-$(date +%F) -stig U_ASD_STIG_Manual-xccdf.xml -stig-map site-stig-map.json -govulncheck vuln.json -test-json tests.json
+oscap xccdf eval --profile xccdf_org.ssgproject.content_profile_stig --results host-results.xml /usr/share/xml/scap/ssg/content/ssg-rhel9-ds.xml
 ```
 
-Run the first two on the build host from the release's source commit, then carry the files across.
+```bash
+govcode ato -o /secure/ato-$(date +%F) -stig U_ASD_STIG_Manual-xccdf.xml -stig-map site-stig-map.json -host-scan host-results.xml -govulncheck vuln.json -test-json tests.json
+```
+
+Run `govulncheck` and `go test` on the build host from the release's source commit, then carry the files across.
 
 ## Contents
 
 | File | What it is |
 |---|---|
 | `README.md` | Summary table and control status list |
-| `controls.json` | NIST SP 800-53 Rev 5 implementation statements for 24 controls (AC, AU, CM, IA, SA, SC, SI, SR). Each statement cites code paths, test names and policy fields, plus the customer responsibility for partial, supported and inherited controls. A build-time test (`TestEvidenceExists`) fails if any cited file, test or policy field stops existing. |
+| `controls.json` | NIST SP 800-53 Rev 5 implementation statements for 25 controls (AC, AU, CM, IA, SA, SC, SI, SR). Each statement cites code paths, test names and policy fields, plus the customer responsibility for partial, supported and inherited controls. A build-time test (`TestEvidenceExists`) fails if any cited file, test or policy field stops existing. |
 | `dowi-8430.01.json` | DoWI 8430.01 §3.5 and §3.6 mapped to those controls. **The requirement wording comes from secondary summaries; check each row against the official instruction.** |
 | `cnssi-1253.json` | How the component controls fit under the AO's CNSSI 1253 baseline |
 | `stig/<benchmark>.cklb` | STIG Viewer 3 checklist built from the **official** ASD STIG XCCDF that you supply with `-stig`. govcode ships no STIG rule IDs or text. |
+| `host/host-scan.json` | Summary of the OpenSCAP scan of the host that you supply with `-host-scan` (below) |
 | `vex.openvex.json` | OpenVEX from govulncheck. A vulnerability whose code is never called is `not_affected` (vulnerable_code_not_in_execute_path); a called one is `affected`, with its fixed version. |
 | `tests.json` | Pass, fail and skip counts per package, and the fuzz targets CI runs |
 | `configuration.json` | The policy settings that matter for assessment, and every preflight result |
 | `audit-sample.json` | The most recent audit summaries (no objects). Classified at the repository's level. |
 | `SHA256SUMS` | Hash of every file |
+
+## The host scan and STIG host findings
+
+govcode was tested on RHEL 8.10 and RHEL 9.9 hardened with the DISA STIG profile (see "STIG-hardened RHEL 8 and 9" in [DEPLOYMENT.md](DEPLOYMENT.md)). The package records what that means for the site:
+
+- `-host-scan` takes the `--results` file of `oscap xccdf eval` (an XCCDF Benchmark with its TestResult, or a bare TestResult). `host/host-scan.json` keeps the benchmark and its version, the profile, the scanner, the target name, start and end times, the score, the number of rules per result (`pass`, `fail`, `notapplicable`, ...) and every failing rule with its severity and title. Target addresses, MAC addresses, other target facts and the scanning user are left out. A file without a TestResult, such as the benchmark itself, is refused, and so is one with more than one.
+- The scan is evidence about the host, not about govcode. Each failing rule is the site's to fix or accept. On the test hosts the one failure govcode causes is `sysctl_user_max_user_namespaces_no_remediation`; DEPLOYMENT.md lists the rest with their reasons.
+- The control statements carry the findings from those hosts, and their customer responsibilities say what to record in the SSP: the `user.max_user_namespaces = 1024` deviation (AC-6, SC-39), that fapolicyd does not cover the sandbox or systemd-hardened units such as the llama.cpp server (SC-39), the fapolicyd rule for scripting-language files and the exception for a locally built `llama-server` (CM-7), and FIPS mode and SELinux enforcing (SC-13, CM-6).
 
 ## The STIG checklist
 
