@@ -69,6 +69,9 @@ jobs:
         run: |
           go build -o "$RUNNER_TEMP/govcode" ./cmd/govcode
           bash scripts/e2e/model-launch.sh "$RUNNER_TEMP/govcode"
+      - name: model-free demo replay (docs/DEMO.md)
+        # approve reads /dev/tty: script(1) provides one and the piped line is the typed confirmation.
+        run: printf 'approve\n' | script -qec "bash scripts/e2e/demo-replay.sh $RUNNER_TEMP/govcode" /dev/null
 
   fuzz:
     runs-on: ubuntu-24.04

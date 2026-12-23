@@ -4,6 +4,8 @@ The commands for a five-minute demonstration of govcode with the default model, 
 
 The repository is a scratch copy of `eval/tasks/01-c-buffer-overflow/repo`: synthetic code with a `strcpy` that overruns a buffer. Nothing in it is real customer code. The policy is a development policy (`govcode init`, `trust.enforce=warn`); a site deployment uses a root-owned strict policy (DEPLOYMENT.md).
 
+**Without a model server.** `bash scripts/e2e/demo-replay.sh /path/to/govcode` runs steps 3 to 5 on the same task, then approval (type `approve`) and `govcode evidence`, in a temporary directory. The model is `scripts/e2e/fake_model.py` on loopback replaying `scripts/e2e/session.json`, so it needs no GPU, model, root or extra OS users: only `git`, `bwrap`, `make`, `cc`, `python3` and `jq`. It is a replay, not inference; say so if you show it. CI runs it on every push.
+
 ## 1. The model server starts only with a verified lock
 
 ```bash

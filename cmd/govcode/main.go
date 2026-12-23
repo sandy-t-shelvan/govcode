@@ -61,8 +61,8 @@ Editor integration:
   govcode serve --stdio           JSON-RPC 2.0 over stdin/stdout for the VS Code extension (no sockets)
 
 Assessment:
-  govcode ato -o dir [-stig xccdf] [-stig-map f] [-govulncheck f] [-test-json f]
-                                  ATO evidence package (800-53 statements, DoWI 8430.01, STIG CKLB, VEX); self-assessment only
+  govcode ato -o dir [-stig xccdf] [-stig-map f] [-host-scan f] [-govulncheck f] [-test-json f]
+                                  ATO evidence package (800-53 statements, DoWI 8430.01, STIG CKLB, host scan, VEX); self-assessment only
 
 Setup and supply chain:
   govcode verify                  preflight: policy, release signature, model lock, served model, sandbox, keys, audit
@@ -1151,12 +1151,13 @@ func cmdATO(args []string) error {
 	out := fs.String("o", "", "output directory (must not exist or be empty)")
 	stig := fs.String("stig", "", "official ASD STIG XCCDF (from DISA) to build the checklist from")
 	stigMap := fs.String("stig-map", "", "site rule map JSON: statuses and comments by V-ID")
+	hostScan := fs.String("host-scan", "", "this host's `oscap xccdf eval --results` file")
 	vuln := fs.String("govulncheck", "", "`govulncheck -json ./...` output for the VEX document")
 	testJSON := fs.String("test-json", "", "`go test -json ./...` output for the test summary")
 	auditN := fs.Int("audit-n", 20, "audit entries to sample")
 	parse(fs, args)
 	if *out == "" {
-		return errors.New("usage: govcode ato -o <dir> [-stig xccdf] [-stig-map f] [-govulncheck f] [-test-json f]")
+		return errors.New("usage: govcode ato -o <dir> [-stig xccdf] [-stig-map f] [-host-scan f] [-govulncheck f] [-test-json f]")
 	}
 	host, _ := os.Hostname()
 	in := ato.Inputs{Version: supply.Version, Host: host, Now: time.Now()}
@@ -1216,6 +1217,17 @@ func cmdATO(args []string) error {
 			return err
 		}
 		in.Site = m
+	}
+	if *hostScan != "" {
+		f, err := os.Open(*hostScan)
+		if err != nil {
+			return err
+		}
+		in.HostScan, err = ato.ParseHostScan(f)
+		f.Close()
+		if err != nil {
+			return fmt.Errorf("%s: %w", *hostScan, err)
+		}
 	}
 	if *vuln != "" {
 		f, err := os.Open(*vuln)
