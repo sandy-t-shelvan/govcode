@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Fixes
+- The `.cklb` checklist from `govcode ato -stig` carries each rule's SRG ID, legacy IDs and check reference, and the STIG's reference identifier, as STIG Viewer 3 writes them. Before, STIG Viewer 3 showed "No SRG ID" on every rule, had no legacy IDs and exported an empty CKL `TARGET_KEY`. Checked with STIG Viewer 3.8.1 and ASD STIG V6R5 (GOV-74).
+
+### Behaviour changes
+- `scripts/stage-models.sh` builds `llama-server` static, as DEPLOYMENT.md already did: the shared-library build loads its libraries from the build tree, so the installed binary alone fails (GOV-72).
+
+### Additions
+- `govcode verify` reports `fapolicyd`: where fapolicyd runs, it checks that govcode can open a scripting-language file in the state directory and warns with the fix when fapolicyd refuses it. Run it as a developer; root passes regardless. Never fatal (GOV-72).
+- `deploy/fapolicyd/65-govcode.rules` ships in the RPM under `/usr/share/govcode/deploy/fapolicyd/`. It lets govcode and git, and nothing else, open scripting-language files in the state directory; add the repository roots and install it into `/etc/fapolicyd/rules.d/` (GOV-72).
+- `govcode ato -host-scan <file>` adds the host's OpenSCAP results (`oscap xccdf eval --results`) to the package as `host/host-scan.json`: benchmark, profile, score, result counts and failing rules. Addresses and other target facts are left out (GOV-73).
+- The ATO controls record the STIG host results: user namespaces as a documented STIG deviation (AC-6, SC-39), what fapolicyd does not cover and the rules govcode needs (SC-39, CM-7), FIPS and SELinux tested (SC-13), and a new CM-6 Configuration Settings control; the catalog has 25 controls (GOV-73).
+- `scripts/e2e/demo-replay.sh` runs the DEMO.md walkthrough with a scripted loopback model instead of a model server; CI runs it on every push (GOV-75).
+
 ## 0.4.2 (2026-12-22)
 
 A fix that lets the command sandbox run on RHEL 8, the RPMs in a signed SBOM, and the first runs on STIG-hardened RHEL 8 and 9 hosts, including the llama.cpp model server (GOV-39, GOV-70).
