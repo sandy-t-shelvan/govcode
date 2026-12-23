@@ -41,7 +41,7 @@ Mirrors Jira project **GOV**: one epic per phase, one story per feature. Each st
 | | GOV-35 per-change AI evidence record | Done (PR #9) |
 | | GOV-36 mandatory static analysis | Done (PR #10) |
 | | GOV-38 refuse pickle-format weights, staging malware scan | Done (PR #11) |
-| | GOV-37 `govcode ato` evidence package | Done (PR #12); **STIG Viewer 3 import of the .cklb not yet tried** |
+| | GOV-37 `govcode ato` evidence package | Done (PR #12). STIG Viewer 3.8.1 opens the .cklb built from ASD STIG V6R5: 286 rules, statuses, finding details, auto-save, CKL export. SRG ID, legacy IDs, check reference and the CKL TARGET_KEY now match STIG Viewer's own checklists (GOV-74, PR #68) |
 | | GOV-39 RHEL 8/9 RPM, SELinux module, FIPS and SELinux preflight | Done. Packaging (PR #16); STIG-hardened RHEL 9.9 (PR #60) and RHEL 8.10 hosts with FIPS and SELinux enforcing: signed RPMs install, `govcode verify` passes, two-person test 33/33 (DEPLOYMENT.md, "STIG-hardened RHEL 8 and 9"); RPMs in a signed SBOM (PR #61); sandbox on RHEL 8's bubblewrap 0.4 fixed |
 | | GOV-70 llama.cpp unit on a STIG-hardened host | Done: RHEL 9.9, SELinux enforcing, fapolicyd; serves on loopback as a dynamic user, refuses an edited lock, a real task produced a ready proposal, no AVC (DEPLOYMENT.md §3) |
 
