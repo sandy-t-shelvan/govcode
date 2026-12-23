@@ -63,4 +63,4 @@ Download the ASD STIG from DISA (public.cyber.mil) on the low side and transfer 
   ```
 
   `status` is `not_a_finding`, `open`, `not_applicable` or `not_reviewed`. A `keywords` list replaces the defaults.
-- Open the `.cklb` in STIG Viewer 3 and finish the review there.
+- Open the `.cklb` in STIG Viewer 3 (**Load Checklist**, or pass the file to `STIG Viewer 3.exe`) and finish the review there. Checked with STIG Viewer 3.8.1 and ASD STIG V6R5: all 286 rules load with their statuses, comments and finding details, edits auto-save to the file, and CKL export carries the TARGET_KEY and legacy IDs. The fields match the checklist STIG Viewer builds from the same XCCDF, which, like ours, adds `srg_id` and `version` to DISA's CKLB 1.0 JSON schema.
